@@ -225,6 +225,36 @@ export interface BrandingConfig {
   quotePrefix: string;
 }
 
+export type BomColumnField =
+  | 'level'
+  | 'findNumber'
+  | 'customerPartNumber'
+  | 'partType'
+  | 'refDes'
+  | 'mpn'
+  | 'manufacturer'
+  | 'description'
+  | 'packageFootprint'
+  | 'qty'
+  | 'subQty'
+  | 'uom'
+  | 'dnp';
+
+export type BomColumnMapping = Record<BomColumnField, number | null>;
+
+export interface CustomerBomTemplate {
+  id: string;
+  customer: string;
+  templateName: string;
+  sheetNameHint?: string;
+  headerRowOffset: number;
+  consolidate: boolean;
+  columnHeaders: Partial<Record<BomColumnField, string>>;
+  columnIndices: BomColumnMapping;
+  headerFingerprint: string[];
+  updatedAt: string;
+}
+
 export interface ProcessStandards {
   version: string;
   baseTimes: BaseProcessTimes;
@@ -239,6 +269,7 @@ export interface ProcessStandards {
   nreMechDocTiers: NreMechDocTier[];
   difficultyPresets: DifficultyPreset[];
   branding: BrandingConfig;
+  bomTemplates: CustomerBomTemplate[];
 }
 
 export interface QtyTierInput {

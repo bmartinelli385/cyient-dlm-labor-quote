@@ -1,5 +1,7 @@
 import { Fragment, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
+  BookmarkCheck,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -8,6 +10,7 @@ import {
   Globe,
   Layers,
   Loader2,
+  RotateCcw,
   Search,
   Sparkles,
   Upload,
@@ -20,7 +23,9 @@ import type {
   ApiConfig,
   BomAlternate,
   BomCategory,
+  BomColumnField,
   BomLineItem,
+  CustomerBomTemplate,
   PartCacheEntry,
   ProcessStandards,
   QuoteRecord,
@@ -33,9 +38,13 @@ import {
   summarizeBomForQuote,
 } from '../utils/bomClassifier';
 import {
+  applyCustomerBomTemplate,
+  assessMappingQuality,
   autoMapColumns,
+  buildCustomerBomTemplate,
   detectHeaderRow,
   extractRawBomItems,
+  matchCustomerBomTemplate,
   parseWorkbookBuffer,
   type ColumnMapping,
   type ParsedWorkbook,
@@ -49,6 +58,7 @@ interface BomAnalyzerViewProps {
   desktopAvailable: boolean;
   onChangeQuote: (updater: (q: QuoteRecord) => QuoteRecord) => void;
   onUpdatePartCache: (next: Record<string, PartCacheEntry>) => void;
+  onSaveStandards: (next: ProcessStandards) => void;
   onNotify: (msg: string, tone?: 'success' | 'warn' | 'error') => void;
 }
 
@@ -63,7 +73,7 @@ const BOM_CATEGORIES: Array<{ id: BomCategory; label: string; color: string }> =
   { id: 'DNP', label: 'DNP/Ref', color: 'bg-slate-100 text-slate-600 border-slate-300' },
 ];
 
-const MAPPER_FIELDS: Array<{ key: keyof ColumnMapping; label: string }> = [
+const MAPPER_FIELDS: Array<{ key: BomColumnField; label: string }> = [
   { key: 'findNumber', label: 'Find # (FN)' },
   { key: 'customerPartNumber', label: 'Customer P/N' },
   { key: 'partType', label: 'Part Type' },
@@ -79,6 +89,23 @@ const MAPPER_FIELDS: Array<{ key: keyof ColumnMapping; label: string }> = [
   { key: 'dnp', label: 'DNP / Notes' },
 ];
 
+const KEY_COVERAGE_FIELDS: Array<{ key: BomColumnField; label: string }> = [
+  { key: 'findNumber', label: 'FN' },
+  { key: 'customerPartNumber', label: 'Customer P/N' },
+  { key: 'description', label: 'Description' },
+  { key: 'qty', label: 'Qty' },
+  { key: 'manufacturer', label: 'Manufacturer' },
+  { key: 'mpn', label: 'MPN' },
+  { key: 'refDes', label: 'Ref Des' },
+];
+
+function findFieldForColumn(mapping: ColumnMapping, colIdx: number): BomColumnField | '' {
+  for (const { key } of MAPPER_FIELDS) {
+    if (mapping[key] === colIdx) return key;
+  }
+  return '';
+}
+
 export function BomAnalyzerView({
   quote,
   standards,
@@ -87,6 +114,7 @@ export function BomAnalyzerView({
   desktopAvailable,
   onChangeQuote,
   onUpdatePartCache,
+  onSaveStandards,
   onNotify,
 }: BomAnalyzerViewProps) {
   const fileRef = useRef<HTMLInputElement | null>(null);
@@ -97,6 +125,20 @@ export function BomAnalyzerView({
   const [consolidate, setConsolidate] = useState(true);
   const [lastRawRowCount, setLastRawRowCount] = useState<number | null>(null);
   const [showMapper, setShowMapper] = useState(false);
+
+  // Customer format learning state
+  const [matchedTemplate, setMatchedTemplate] = useState<{
+    template: CustomerBomTemplate;
+    matchReason: 'customer+headers' | 'headers' | 'customer' | 'manual' | 'saved';
+  } | null>(null);
+  const [mappingQuality, setMappingQuality] = useState<{
+    complete: boolean;
+    missingRecommended: string[];
+  } | null>(null);
+  const [templateCustomer, setTemplateCustomer] = useState<string>(quote.customer);
+  const [templateName, setTemplateName] = useState<string>('Standard BOM');
+  const [autoLearnOnReparse, setAutoLearnOnReparse] = useState<boolean>(true);
+  const [showAllPreviewCols, setShowAllPreviewCols] = useState<boolean>(false);
 
   const [search, setSearch] = useState('');
   const [catFilter, setCatFilter] = useState<'ALL' | BomCategory>('ALL');
@@ -134,20 +176,69 @@ export function BomAnalyzerView({
     rows: unknown[][],
     hdrIdx: number,
     colMap: ColumnMapping,
-    shouldConsolidate = consolidate
+    shouldConsolidate = consolidate,
+    customToast?: string
   ) => {
     const dataRowsCount = Math.max(0, rows.length - hdrIdx - 1);
     const raw = extractRawBomItems(rows, hdrIdx, colMap, { consolidate: shouldConsolidate });
     const classified = raw.map((r) => classifyBomItem(r, partCache));
     setLastRawRowCount(dataRowsCount);
+    setMappingQuality(assessMappingQuality(colMap));
     onChangeQuote((q) => ({ ...q, bomItems: classified }));
     setSelectedIds({});
     setExpandedAltIds({});
     setExpandedRefIds({});
-    onNotify(
-      shouldConsolidate && dataRowsCount > classified.length
-        ? `Consolidated ${dataRowsCount} raw rows into ${classified.length} unique BOM items.`
-        : `Parsed & classified ${classified.length} BOM line items.`
+    if (customToast) {
+      onNotify(customToast);
+    } else {
+      onNotify(
+        shouldConsolidate && dataRowsCount > classified.length
+          ? `Consolidated ${dataRowsCount} raw rows into ${classified.length} unique BOM items.`
+          : `Parsed & classified ${classified.length} BOM line items.`
+      );
+    }
+  };
+
+  const applySheetDetection = (rows: unknown[][], sheetName: string) => {
+    const match = matchCustomerBomTemplate(rows, quote.customer, standards.bomTemplates ?? []);
+    if (match) {
+      const quality = assessMappingQuality(match.mapping);
+      setActiveSheet(sheetName);
+      setHeaderRowIdx(match.headerRowIdx);
+      setMapping(match.mapping);
+      setConsolidate(match.template.consolidate);
+      setMatchedTemplate({ template: match.template, matchReason: match.matchReason });
+      setTemplateCustomer(match.template.customer);
+      setTemplateName(match.template.templateName);
+      setShowMapper(!quality.complete);
+      loadRowsIntoClassifier(
+        rows,
+        match.headerRowIdx,
+        match.mapping,
+        match.template.consolidate,
+        `Matched learned format: ${match.template.customer} — ${match.template.templateName}`
+      );
+      return;
+    }
+
+    const detectedHdr = detectHeaderRow(rows);
+    const detectedMap = autoMapColumns(rows[detectedHdr] ?? []);
+    const quality = assessMappingQuality(detectedMap);
+    setActiveSheet(sheetName);
+    setHeaderRowIdx(detectedHdr);
+    setMapping(detectedMap);
+    setMatchedTemplate(null);
+    setTemplateCustomer(quote.customer);
+    setTemplateName('Standard BOM');
+    setShowMapper(!quality.complete);
+    loadRowsIntoClassifier(
+      rows,
+      detectedHdr,
+      detectedMap,
+      consolidate,
+      !quality.complete
+        ? `Missing columns (${quality.missingRecommended.join(', ')}) — pick them in the preview below.`
+        : undefined
     );
   };
 
@@ -160,15 +251,9 @@ export function BomAnalyzerView({
         return;
       }
       const firstSheet = parsed.sheetNames[0];
-      const rows = parsed.sheets[firstSheet];
-      const detectedHdr = detectHeaderRow(rows);
-      const detectedMap = autoMapColumns(rows[detectedHdr] ?? []);
       setWorkbook(parsed);
-      setActiveSheet(firstSheet);
-      setHeaderRowIdx(detectedHdr);
-      setMapping(detectedMap);
-      setShowMapper(true);
-      loadRowsIntoClassifier(rows, detectedHdr, detectedMap, consolidate);
+      setShowAllPreviewCols(false);
+      applySheetDetection(parsed.sheets[firstSheet], firstSheet);
     } catch (err) {
       onNotify(`Failed to parse BOM: ${(err as Error).message}`, 'error');
     }
@@ -179,14 +264,83 @@ export function BomAnalyzerView({
       sheetNames: ['Sample Multi-Level BOM'],
       sheets: { 'Sample Multi-Level BOM': SAMPLE_BOM_ROWS },
     };
-    const hdr = detectHeaderRow(SAMPLE_BOM_ROWS);
-    const colMap = autoMapColumns(SAMPLE_BOM_ROWS[hdr]);
     setWorkbook(parsed);
-    setActiveSheet('Sample Multi-Level BOM');
-    setHeaderRowIdx(hdr);
-    setMapping(colMap);
-    setShowMapper(false);
-    loadRowsIntoClassifier(SAMPLE_BOM_ROWS, hdr, colMap, consolidate);
+    setShowAllPreviewCols(false);
+    applySheetDetection(SAMPLE_BOM_ROWS, 'Sample Multi-Level BOM');
+  };
+
+  const saveCustomerTemplate = (
+    hdrIdx: number,
+    colMap: ColumnMapping,
+    cust: string,
+    name: string,
+    doConsolidate: boolean
+  ): CustomerBomTemplate | null => {
+    const cleanCust = cust.trim();
+    if (!cleanCust) {
+      onNotify('Enter a customer name to save this BOM format.', 'warn');
+      return null;
+    }
+    const cleanName = name.trim() || 'Standard BOM';
+    const existingList = standards.bomTemplates ?? [];
+    const existing = existingList.find(
+      (t) =>
+        t.customer.trim().toLowerCase() === cleanCust.toLowerCase() &&
+        t.templateName.trim().toLowerCase() === cleanName.toLowerCase()
+    );
+    const hdrRow = workbook?.sheets[activeSheet]?.[hdrIdx] ?? [];
+    const saved = buildCustomerBomTemplate({
+      id: existing?.id,
+      customer: cleanCust,
+      templateName: cleanName,
+      sheetName: activeSheet || undefined,
+      headerRowIdx: hdrIdx,
+      headerRow: hdrRow,
+      mapping: colMap,
+      consolidate: doConsolidate,
+    });
+    const nextTemplates = existing
+      ? existingList.map((t) => (t.id === existing.id ? saved : t))
+      : [saved, ...existingList];
+    onSaveStandards({ ...standards, bomTemplates: nextTemplates });
+    setMatchedTemplate({ template: saved, matchReason: 'saved' });
+    return saved;
+  };
+
+  const handleAssignColumnRole = (colIdx: number, field: BomColumnField | '') => {
+    if (!mapping) return;
+    const next: ColumnMapping = { ...mapping };
+    // Clear any previous field assigned to this column
+    for (const { key } of MAPPER_FIELDS) {
+      if (next[key] === colIdx) {
+        next[key] = null;
+      }
+    }
+    // Assign the selected role to this column (automatically replaces any other col with same role)
+    if (field !== '') {
+      next[field] = colIdx;
+    }
+    setMapping(next);
+    setMappingQuality(assessMappingQuality(next));
+  };
+
+  const handleApplyMappingAndReparse = () => {
+    if (!workbook || !mapping) return;
+    const rows = workbook.sheets[activeSheet] ?? [];
+    let savedMsg: string | undefined;
+    if (autoLearnOnReparse && templateCustomer.trim()) {
+      const saved = saveCustomerTemplate(
+        headerRowIdx,
+        mapping,
+        templateCustomer,
+        templateName,
+        consolidate
+      );
+      if (saved) {
+        savedMsg = `Applied mapping & saved format "${saved.customer} — ${saved.templateName}".`;
+      }
+    }
+    loadRowsIntoClassifier(rows, headerRowIdx, mapping, consolidate, savedMsg);
   };
 
   const saveEntryToCache = (item: BomLineItem) => {
@@ -452,6 +606,37 @@ export function BomAnalyzerView({
 
   const sheetRows = workbook?.sheets[activeSheet] ?? [];
   const headerCells = sheetRows[headerRowIdx] ?? [];
+  const previewRows = sheetRows.slice(headerRowIdx + 1, headerRowIdx + 6);
+  const allColCount = useMemo(() => {
+    let maxCols = headerCells.length;
+    for (const r of previewRows) {
+      if (Array.isArray(r) && r.length > maxCols) maxCols = r.length;
+    }
+    return maxCols;
+  }, [headerCells, previewRows]);
+
+  const visiblePreviewColIndices = useMemo(() => {
+    if (!mapping || allColCount === 0) return [];
+    if (allColCount <= 14 || showAllPreviewCols) {
+      return Array.from({ length: allColCount }, (_, i) => i);
+    }
+    const set = new Set<number>();
+    for (const { key } of MAPPER_FIELDS) {
+      const idx = mapping[key];
+      if (idx !== null && idx >= 0 && idx < allColCount) set.add(idx);
+    }
+    let added = 0;
+    for (let i = 0; i < allColCount && added < 12; i++) {
+      const hasContent =
+        String(headerCells[i] ?? '').trim() !== '' ||
+        previewRows.some((r) => Array.isArray(r) && String(r[i] ?? '').trim() !== '');
+      if (hasContent && !set.has(i)) {
+        set.add(i);
+        added++;
+      }
+    }
+    return [...set].sort((a, b) => a - b);
+  }, [mapping, allColCount, showAllPreviewCols, headerCells, previewRows]);
 
   const getAltStatusBadge = (alt: BomAlternate) => {
     const st = alt.status ?? '';
@@ -462,6 +647,21 @@ export function BomAnalyzerView({
       return 'bg-emerald-50 text-emerald-700 border-emerald-200';
     }
     return 'bg-slate-100 text-slate-700 border-slate-200';
+  };
+
+  const matchReasonLabel = (reason: string) => {
+    switch (reason) {
+      case 'customer+headers':
+        return 'Customer + headers matched';
+      case 'headers':
+        return 'Header fingerprint matched';
+      case 'customer':
+        return 'Customer column positions applied';
+      case 'saved':
+        return 'Saved format for customer';
+      default:
+        return 'Selected manually';
+    }
   };
 
   return (
@@ -485,7 +685,7 @@ export function BomAnalyzerView({
               Upload Customer BOM (.xlsx, .xls, .csv, .tsv)
             </h3>
             <p className="text-xs text-[#53565A]">
-              Maps FN (Find #), Customer P/N, Description, Qty, Manufacturer, MPN, and RefDes — consolidates exploded rows &amp; folds alternates automatically.
+              Auto-maps known formats, lets you pick columns directly on a live preview when headers are unclear, and remembers each customer&apos;s format.
             </p>
           </div>
         </div>
@@ -510,24 +710,19 @@ export function BomAnalyzerView({
         </div>
       </div>
 
-      {/* Collapsible Sheet & Column Mapper */}
+      {/* Sheet, Template Picker & Interactive Visual Column Mapper */}
       {workbook && mapping && (
         <div className="cyient-card p-4 space-y-3">
+          {/* Top Bar */}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-3 text-xs">
               <span className="font-bold text-[#373A3D]">Sheet:</span>
               <select
-                className="cyient-input w-56 text-xs py-1"
+                className="cyient-input w-48 text-xs py-1"
                 value={activeSheet}
                 onChange={(e) => {
                   const s = e.target.value;
-                  const rows = workbook.sheets[s];
-                  const hdr = detectHeaderRow(rows);
-                  const colMap = autoMapColumns(rows[hdr] ?? []);
-                  setActiveSheet(s);
-                  setHeaderRowIdx(hdr);
-                  setMapping(colMap);
-                  loadRowsIntoClassifier(rows, hdr, colMap, consolidate);
+                  applySheetDetection(workbook.sheets[s], s);
                 }}
               >
                 {workbook.sheetNames.map((s) => (
@@ -536,6 +731,7 @@ export function BomAnalyzerView({
                   </option>
                 ))}
               </select>
+
               <span className="font-bold text-[#373A3D]">Header Row:</span>
               <input
                 type="number"
@@ -549,9 +745,57 @@ export function BomAnalyzerView({
                     Math.min(sheetRows.length - 1, (parseInt(e.target.value, 10) || 1) - 1)
                   );
                   setHeaderRowIdx(idx);
-                  setMapping(autoMapColumns(sheetRows[idx] ?? []));
+                  const nextMap = matchedTemplate
+                    ? applyCustomerBomTemplate(sheetRows, matchedTemplate.template, idx).mapping
+                    : autoMapColumns(sheetRows[idx] ?? []);
+                  setMapping(nextMap);
+                  setMappingQuality(assessMappingQuality(nextMap));
                 }}
               />
+
+              <span className="font-bold text-[#373A3D]">Customer Format:</span>
+              <select
+                className="cyient-input w-56 text-xs py-1"
+                value={matchedTemplate?.template.id ?? ''}
+                onChange={(e) => {
+                  const tplId = e.target.value;
+                  if (!tplId) {
+                    const hdr = detectHeaderRow(sheetRows);
+                    const autoMap = autoMapColumns(sheetRows[hdr] ?? []);
+                    setMatchedTemplate(null);
+                    setHeaderRowIdx(hdr);
+                    setMapping(autoMap);
+                    setTemplateCustomer(quote.customer);
+                    setTemplateName('Standard BOM');
+                    loadRowsIntoClassifier(sheetRows, hdr, autoMap, consolidate);
+                    return;
+                  }
+                  const tpl = (standards.bomTemplates ?? []).find((t) => t.id === tplId);
+                  if (!tpl) return;
+                  const applied = applyCustomerBomTemplate(sheetRows, tpl);
+                  setMatchedTemplate({ template: tpl, matchReason: 'manual' });
+                  setHeaderRowIdx(applied.headerRowIdx);
+                  setMapping(applied.mapping);
+                  setConsolidate(tpl.consolidate);
+                  setTemplateCustomer(tpl.customer);
+                  setTemplateName(tpl.templateName);
+                  loadRowsIntoClassifier(
+                    sheetRows,
+                    applied.headerRowIdx,
+                    applied.mapping,
+                    tpl.consolidate,
+                    `Applied format: ${tpl.customer} — ${tpl.templateName}`
+                  );
+                }}
+              >
+                <option value="">Auto-Detect</option>
+                {(standards.bomTemplates ?? []).map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.customer} — {t.templateName}
+                  </option>
+                ))}
+              </select>
+
               <label className="flex items-center gap-1.5 font-semibold text-[#373A3D] cursor-pointer">
                 <input
                   type="checkbox"
@@ -563,24 +807,26 @@ export function BomAnalyzerView({
                   }}
                   className="accent-[#009CA6]"
                 />
-                Consolidate duplicate part #s &amp; alternates
+                Consolidate duplicates &amp; alts
               </label>
+
               {quote.bomItems.length > 0 && totalRawRowsDisplay > quote.bomItems.length && (
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#E6F5F6] text-[#007377] font-mono text-[11px] font-semibold">
                   <Layers className="w-3 h-3" />
-                  {totalRawRowsDisplay} raw rows → {quote.bomItems.length} unique items
+                  {totalRawRowsDisplay} raw rows → {quote.bomItems.length} unique
                 </span>
               )}
             </div>
+
             <div className="flex items-center gap-2">
               <button
                 onClick={() => setShowMapper((v) => !v)}
                 className="cyient-btn-secondary text-xs py-1"
               >
-                {showMapper ? 'Hide Column Map' : 'Edit Column Map'}
+                {showMapper ? 'Hide Column Mapper' : 'Map Columns / Learn Format'}
               </button>
               <button
-                onClick={() => loadRowsIntoClassifier(sheetRows, headerRowIdx, mapping, consolidate)}
+                onClick={handleApplyMappingAndReparse}
                 className="cyient-btn-primary text-xs py-1"
               >
                 Re-parse BOM
@@ -588,28 +834,261 @@ export function BomAnalyzerView({
             </div>
           </div>
 
-          {showMapper && (
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 pt-2 border-t border-[#ECEEEF]">
-              {MAPPER_FIELDS.map(({ key, label }) => (
-                <div key={key}>
-                  <label className="cyient-label">{label}</label>
-                  <select
-                    className="cyient-input text-xs py-1"
-                    value={mapping[key] ?? ''}
-                    onChange={(e) => {
-                      const val = e.target.value === '' ? null : Number(e.target.value);
-                      setMapping((prev) => (prev ? { ...prev, [key]: val } : prev));
+          {/* Learned Format Matched Banner */}
+          {matchedTemplate && (
+            <div className="rounded-lg bg-emerald-50 border border-emerald-200 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-900">
+              <div className="flex items-center gap-2">
+                <BookmarkCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>
+                  Using learned format:{' '}
+                  <strong>
+                    {matchedTemplate.template.customer} — {matchedTemplate.template.templateName}
+                  </strong>{' '}
+                  <span className="text-emerald-700">
+                    ({matchReasonLabel(matchedTemplate.matchReason)})
+                  </span>
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                {quote.customer.trim().toLowerCase() !==
+                  matchedTemplate.template.customer.trim().toLowerCase() && (
+                  <button
+                    onClick={() => {
+                      const c = matchedTemplate.template.customer;
+                      onChangeQuote((q) => ({ ...q, customer: c }));
+                      onNotify(`Set quote customer to ${c}.`);
                     }}
+                    className="px-2 py-0.5 rounded bg-emerald-600 text-white text-[11px] font-semibold hover:bg-emerald-700 cursor-pointer"
                   >
-                    <option value="">(Unmapped)</option>
-                    {headerCells.map((h, colIdx) => (
-                      <option key={colIdx} value={colIdx}>
-                        Col {colIdx + 1}: {String(h || '(blank)').slice(0, 28)}
-                      </option>
-                    ))}
-                  </select>
+                    Set Quote Customer to {matchedTemplate.template.customer}
+                  </button>
+                )}
+                <button
+                  onClick={() => {
+                    const hdr = detectHeaderRow(sheetRows);
+                    const autoMap = autoMapColumns(sheetRows[hdr] ?? []);
+                    setMatchedTemplate(null);
+                    setHeaderRowIdx(hdr);
+                    setMapping(autoMap);
+                    loadRowsIntoClassifier(sheetRows, hdr, autoMap, consolidate);
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white border border-emerald-300 text-emerald-800 text-[11px] font-semibold hover:bg-emerald-100 cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" /> Reset to Auto-Detect
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Incomplete / Unreadable Headers Warning Banner */}
+          {mappingQuality && !mappingQuality.complete && (
+            <div className="rounded-lg bg-amber-50 border border-amber-300 px-3 py-2 flex items-center gap-2 text-xs text-amber-900">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+              <span>
+                Some columns couldn&apos;t be auto-detected (missing:{' '}
+                <strong>{mappingQuality.missingRecommended.join(', ')}</strong>). Pick the role above each column in the preview below, then click <strong>Apply &amp; Learn</strong>.
+              </span>
+            </div>
+          )}
+
+          {/* Interactive Visual Column Mapper */}
+          {showMapper && (
+            <div className="pt-3 border-t border-[#ECEEEF] space-y-3">
+              {/* Field Coverage Pills + Toggle All Columns */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[10px] font-bold uppercase text-[#53565A] mr-1">
+                    Key Fields:
+                  </span>
+                  {KEY_COVERAGE_FIELDS.map(({ key, label }) => {
+                    const colIdx = mapping[key];
+                    const mapped = colIdx !== null;
+                    return (
+                      <span
+                        key={key}
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
+                          mapped
+                            ? 'bg-[#E6F5F6] text-[#007377] border-[#99E0E5]'
+                            : 'bg-amber-50 text-amber-800 border-amber-300'
+                        }`}
+                      >
+                        {mapped ? (
+                          <CheckCircle2 className="w-3 h-3" />
+                        ) : (
+                          <AlertTriangle className="w-3 h-3" />
+                        )}
+                        {label}
+                        {mapped ? ` (C${colIdx + 1})` : ''}
+                      </span>
+                    );
+                  })}
                 </div>
-              ))}
+                {allColCount > 14 && (
+                  <button
+                    onClick={() => setShowAllPreviewCols((v) => !v)}
+                    className="cyient-btn-secondary text-[11px] py-0.5 px-2.5"
+                  >
+                    {showAllPreviewCols
+                      ? 'Showing All — Show Active Only'
+                      : `Show All ${allColCount} Columns`}
+                  </button>
+                )}
+              </div>
+
+              {/* Live 5-row Interactive Preview Table */}
+              <div className="border border-[#E2E5E9] rounded-lg overflow-x-auto matrix-scroll">
+                <table className="w-full text-[11px] border-collapse">
+                  <thead>
+                    <tr className="bg-[#F8FAFB] border-b border-[#E2E5E9]">
+                      {visiblePreviewColIndices.map((colIdx) => {
+                        const assignedRole = findFieldForColumn(mapping, colIdx);
+                        const rawHdr = String(headerCells[colIdx] ?? '').trim();
+                        return (
+                          <th
+                            key={colIdx}
+                            className={`p-2 text-left align-top min-w-[165px] border-r border-[#ECEEEF] last:border-r-0 ${
+                              assignedRole ? 'bg-[#E6F5F6]' : 'bg-[#F8FAFB]'
+                            }`}
+                          >
+                            <div className="flex items-center gap-1.5 mb-1">
+                              <span className="px-1.5 py-0.2 rounded bg-white border border-[#D1D5DB] text-[9px] font-mono text-[#53565A]">
+                                Col {colIdx + 1}
+                              </span>
+                              <span
+                                className="text-[11px] font-bold text-[#373A3D] truncate max-w-[115px]"
+                                title={rawHdr || '(blank header)'}
+                              >
+                                {rawHdr || <em className="font-normal text-slate-400">(blank)</em>}
+                              </span>
+                            </div>
+                            <select
+                              aria-label={`Column ${colIdx + 1} role`}
+                              className={`cyient-input text-[11px] py-1 px-1.5 font-semibold ${
+                                assignedRole
+                                  ? 'border-[#009CA6] text-[#007377] bg-white'
+                                  : 'text-[#53565A]'
+                              }`}
+                              value={assignedRole}
+                              onChange={(e) =>
+                                handleAssignColumnRole(
+                                  colIdx,
+                                  e.target.value as BomColumnField | ''
+                                )
+                              }
+                            >
+                              <option value="">— Ignore —</option>
+                              {MAPPER_FIELDS.map((f) => (
+                                <option key={f.key} value={f.key}>
+                                  {f.label}
+                                </option>
+                              ))}
+                            </select>
+                          </th>
+                        );
+                      })}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#ECEEEF]">
+                    {previewRows.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={Math.max(1, visiblePreviewColIndices.length)}
+                          className="py-4 px-3 text-center text-[#53565A]"
+                        >
+                          No sample rows below header row {headerRowIdx + 1}.
+                        </td>
+                      </tr>
+                    ) : (
+                      previewRows.map((row, rIdx) => (
+                        <tr key={rIdx} className="hover:bg-slate-50">
+                          {visiblePreviewColIndices.map((colIdx) => {
+                            const assignedRole = findFieldForColumn(mapping, colIdx);
+                            const cellVal =
+                              Array.isArray(row) && colIdx < row.length
+                                ? String(row[colIdx] ?? '').replace(/\s+/g, ' ').trim()
+                                : '';
+                            return (
+                              <td
+                                key={colIdx}
+                                className={`px-2 py-1.5 font-mono text-[10px] border-r border-[#ECEEEF] last:border-r-0 max-w-[190px] truncate ${
+                                  assignedRole
+                                    ? 'bg-[#F4FBFB] text-[#373A3D]'
+                                    : 'text-[#53565A]'
+                                }`}
+                                title={cellVal}
+                              >
+                                {cellVal || <span className="text-slate-300">—</span>}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Save / Learn Customer Format Footer */}
+              <div className="bg-[#F8FAFB] border border-[#E2E5E9] rounded-lg p-3 flex flex-wrap items-end justify-between gap-3">
+                <div className="flex flex-wrap items-end gap-3">
+                  <div>
+                    <label className="cyient-label">Customer Name</label>
+                    <input
+                      className="cyient-input text-xs py-1 w-48"
+                      placeholder="e.g., Horiba, Acme..."
+                      value={templateCustomer}
+                      onChange={(e) => setTemplateCustomer(e.target.value)}
+                    />
+                  </div>
+                  <div>
+                    <label className="cyient-label">Format Name</label>
+                    <input
+                      className="cyient-input text-xs py-1 w-44"
+                      placeholder="e.g., Standard BOM"
+                      value={templateName}
+                      onChange={(e) => setTemplateName(e.target.value)}
+                    />
+                  </div>
+                  <label className="flex items-center gap-1.5 text-xs font-semibold text-[#373A3D] pb-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={autoLearnOnReparse}
+                      onChange={(e) => setAutoLearnOnReparse(e.target.checked)}
+                      className="accent-[#009CA6]"
+                    />
+                    Auto-save format for this customer on Apply
+                  </label>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => {
+                      const saved = saveCustomerTemplate(
+                        headerRowIdx,
+                        mapping,
+                        templateCustomer,
+                        templateName,
+                        consolidate
+                      );
+                      if (saved) {
+                        onNotify(
+                          `Saved BOM format "${saved.customer} — ${saved.templateName}".`
+                        );
+                      }
+                    }}
+                    className="cyient-btn-secondary text-xs py-1.5"
+                  >
+                    <BookmarkCheck className="w-3.5 h-3.5 text-[#009CA6]" />
+                    Save Customer Format
+                  </button>
+                  <button
+                    onClick={handleApplyMappingAndReparse}
+                    className="cyient-btn-primary text-xs py-1.5"
+                  >
+                    Apply Mapping &amp; Re-parse
+                  </button>
+                </div>
+              </div>
             </div>
           )}
         </div>
@@ -893,7 +1372,6 @@ export function BomAnalyzerView({
                             />
                           </td>
 
-                          {/* FN (Find #) */}
                           <td className="py-2 px-2">
                             <div className="font-mono font-bold text-[#373A3D]">
                               {it.findNumber || '—'}
@@ -905,7 +1383,6 @@ export function BomAnalyzerView({
                             )}
                           </td>
 
-                          {/* Customer P/N */}
                           <td className="py-2 px-2">
                             <div
                               className="font-mono font-bold text-[#007377] break-all"
@@ -920,7 +1397,6 @@ export function BomAnalyzerView({
                             )}
                           </td>
 
-                          {/* Description */}
                           <td className="py-2 px-2">
                             <div
                               className="text-[#373A3D] leading-snug line-clamp-2"
@@ -935,7 +1411,6 @@ export function BomAnalyzerView({
                             </div>
                           </td>
 
-                          {/* Qty */}
                           <td className="py-2 px-2 text-right font-mono">
                             {it.isAsRequired ? (
                               <span className="px-1.5 py-0.5 rounded bg-purple-100 text-purple-800 text-[10px] font-bold">
@@ -954,18 +1429,28 @@ export function BomAnalyzerView({
                             )}
                           </td>
 
-                          {/* Manufacturer & MPN + Alternates */}
                           <td className="py-2 px-2">
-                            <div className="font-semibold text-[#373A3D] truncate max-w-[200px]" title={it.manufacturer}>
-                              {it.manufacturer || <span className="text-slate-300 font-normal">—</span>}
+                            <div
+                              className="font-semibold text-[#373A3D] truncate max-w-[200px]"
+                              title={it.manufacturer}
+                            >
+                              {it.manufacturer || (
+                                <span className="text-slate-300 font-normal">—</span>
+                              )}
                             </div>
-                            <div className="font-mono text-[#007377] truncate max-w-[200px]" title={it.mpn}>
+                            <div
+                              className="font-mono text-[#007377] truncate max-w-[200px]"
+                              title={it.mpn}
+                            >
                               {it.mpn || <span className="text-slate-300">—</span>}
                             </div>
                             {alts.length > 0 && (
                               <button
                                 onClick={() =>
-                                  setExpandedAltIds((prev) => ({ ...prev, [it.id]: !prev[it.id] }))
+                                  setExpandedAltIds((prev) => ({
+                                    ...prev,
+                                    [it.id]: !prev[it.id],
+                                  }))
                                 }
                                 className="mt-1 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[9px] font-bold hover:bg-indigo-100 cursor-pointer"
                               >
@@ -979,7 +1464,6 @@ export function BomAnalyzerView({
                             )}
                           </td>
 
-                          {/* Ref Designators */}
                           <td className="py-2 px-2">
                             <div className="flex items-start justify-between gap-1">
                               <div className="font-mono text-[10px] text-[#373A3D] leading-snug break-words">
@@ -1017,7 +1501,6 @@ export function BomAnalyzerView({
                             </div>
                           </td>
 
-                          {/* Category */}
                           <td className="py-2 px-2">
                             <select
                               className={`text-[11px] font-semibold px-1.5 py-0.5 rounded border w-full cursor-pointer ${catMeta.color}`}
@@ -1042,7 +1525,6 @@ export function BomAnalyzerView({
                             </select>
                           </td>
 
-                          {/* TH Route */}
                           <td className="py-2 px-2">
                             {it.category === 'TH' ? (
                               <select
@@ -1065,7 +1547,6 @@ export function BomAnalyzerView({
                             )}
                           </td>
 
-                          {/* Pins */}
                           <td className="py-2 px-2 text-right">
                             {it.category === 'TH' ? (
                               <input
@@ -1084,7 +1565,6 @@ export function BomAnalyzerView({
                             )}
                           </td>
 
-                          {/* Flags */}
                           <td className="py-2 px-2">
                             <div className="flex flex-wrap gap-1">
                               {it.category === 'SMD' && (
@@ -1129,7 +1609,6 @@ export function BomAnalyzerView({
                             </div>
                           </td>
 
-                          {/* Source / Conf */}
                           <td className="py-2 px-2">
                             <span
                               className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold capitalize ${
@@ -1144,7 +1623,6 @@ export function BomAnalyzerView({
                             </span>
                           </td>
 
-                          {/* Cache */}
                           <td className="py-2 px-2 text-center">
                             <button
                               disabled={!it.mpn}
@@ -1167,7 +1645,6 @@ export function BomAnalyzerView({
                           </td>
                         </tr>
 
-                        {/* Expandable Alternates Drawer */}
                         {altExpanded && alts.length > 0 && (
                           <tr className="bg-indigo-50/40">
                             <td colSpan={13} className="px-6 py-2.5">

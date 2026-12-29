@@ -9,12 +9,16 @@ import {
   summarizeBomForQuote,
 } from './bomClassifier';
 import {
+  assessMappingQuality,
   autoMapColumns,
+  buildCustomerBomTemplate,
   countRefDesignators,
   detectHeaderRow,
   extractRawBomItems,
+  matchCustomerBomTemplate,
   parseBomQty,
   parseManufacturerAndMpns,
+  type ColumnMapping,
   type RawBomItem,
 } from './bomParser';
 
@@ -265,5 +269,144 @@ describe('bomParser & bomClassifier', () => {
     expect(item.thRouting).toBe('SS');
     expect(item.pinCount).toBe(12);
     expect(item.confidence).toBe('high');
+  });
+
+  it('detects unreadable/cryptic headers as incomplete via assessMappingQuality', () => {
+    const crypticHeader = ['ColA', 'ColB', 'ColC', 'ColD'];
+    const mapping = autoMapColumns(crypticHeader);
+    const quality = assessMappingQuality(mapping);
+
+    expect(quality.complete).toBe(false);
+    expect(quality.missingRecommended).toEqual([
+      'Customer P/N or MPN',
+      'Description',
+      'Qty',
+      'Ref Des',
+    ]);
+  });
+
+  it('learns a cryptic customer BOM format and auto-maps reordered BOMs with inserted columns', () => {
+    const originalHeader = ['LineID', 'AcmeSKU', 'PartText', 'Pieces', 'Vendor', 'VendorCode', 'Locs'];
+    const manualMapping: ColumnMapping = {
+      level: null,
+      findNumber: 0,
+      customerPartNumber: 1,
+      partType: null,
+      refDes: 6,
+      mpn: 5,
+      manufacturer: 4,
+      description: 2,
+      packageFootprint: null,
+      qty: 3,
+      subQty: null,
+      uom: null,
+      dnp: null,
+    };
+
+    const template = buildCustomerBomTemplate({
+      customer: 'Acme Corp',
+      templateName: 'Cryptic ERP',
+      headerRowIdx: 0,
+      headerRow: originalHeader,
+      mapping: manualMapping,
+      consolidate: true,
+    });
+
+    // Future BOM has a blank title row, an extra column inserted in front, and shuffled column order!
+    const reorderedRows: unknown[][] = [
+      ['EXPORTED BY ACME ERP'],
+      ['ExtraNote', 'Locs', 'VendorCode', 'Pieces', 'PartText', 'Vendor', 'AcmeSKU', 'LineID'],
+      ['ok', 'C1, C2', 'GRM155R71C104KA88D', '2', 'CAP CER 0.1UF 0402', 'Murata', 'AC-900', '10'],
+    ];
+
+    const match = matchCustomerBomTemplate(reorderedRows, 'Acme Corp', [template]);
+    expect(match).not.toBeNull();
+    expect(match!.matchReason).toBe('customer+headers');
+    expect(match!.headerRowIdx).toBe(1);
+
+    const parsed = extractRawBomItems(reorderedRows, match!.headerRowIdx, match!.mapping, {
+      consolidate: template.consolidate,
+    });
+    expect(parsed.length).toBe(1);
+    expect(parsed[0].findNumber).toBe('10');
+    expect(parsed[0].customerPartNumber).toBe('AC-900');
+    expect(parsed[0].description).toBe('CAP CER 0.1UF 0402');
+    expect(parsed[0].qtyPerAssembly).toBe(2);
+    expect(parsed[0].manufacturer).toBe('Murata');
+    expect(parsed[0].mpn).toBe('GRM155R71C104KA88D');
+    expect(parsed[0].refDes).toBe('C1, C2');
+  });
+
+  it('auto-recognizes a learned customer format by header fingerprint even when quote customer is blank', () => {
+    const header = ['LineID', 'AcmeSKU', 'PartText', 'Pieces', 'Vendor', 'VendorCode', 'Locs'];
+    const template = buildCustomerBomTemplate({
+      customer: 'Acme Corp',
+      templateName: 'Standard',
+      headerRowIdx: 0,
+      headerRow: header,
+      mapping: {
+        level: null,
+        findNumber: 0,
+        customerPartNumber: 1,
+        partType: null,
+        refDes: 6,
+        mpn: 5,
+        manufacturer: 4,
+        description: 2,
+        packageFootprint: null,
+        qty: 3,
+        subQty: null,
+        uom: null,
+        dnp: null,
+      },
+      consolidate: true,
+    });
+
+    const rows: unknown[][] = [
+      header,
+      ['5', 'AC-100', 'RES 10K 0402', '1', 'Yageo', 'RC0402FR-0710KL', 'R1'],
+    ];
+
+    const match = matchCustomerBomTemplate(rows, '', [template]);
+    expect(match).not.toBeNull();
+    expect(match!.matchReason).toBe('headers');
+    expect(match!.template.customer).toBe('Acme Corp');
+  });
+
+  it('falls back to saved columnIndices for headerless BOMs when customer matches', () => {
+    const template = buildCustomerBomTemplate({
+      customer: 'Headerless Co',
+      templateName: 'Raw CSV',
+      headerRowIdx: 0,
+      headerRow: [],
+      mapping: {
+        level: null,
+        findNumber: 0,
+        customerPartNumber: 1,
+        partType: null,
+        refDes: 4,
+        mpn: 3,
+        manufacturer: null,
+        description: 2,
+        packageFootprint: null,
+        qty: 5,
+        subQty: null,
+        uom: null,
+        dnp: null,
+      },
+      consolidate: true,
+    });
+
+    const headerlessRows: unknown[][] = [
+      ['1', 'HL-01', 'CAP 1UF 0603', 'GRM188R61E105KA12D', 'C1', '1'],
+      ['2', 'HL-02', 'RES 10K 0603', 'RC0603FR-0710KL', 'R1', '1'],
+    ];
+
+    const match = matchCustomerBomTemplate(headerlessRows, 'headerless co', [template]);
+    expect(match).not.toBeNull();
+    expect(match!.matchReason).toBe('customer');
+    expect(match!.mapping.customerPartNumber).toBe(1);
+    expect(match!.mapping.mpn).toBe(3);
+    expect(match!.mapping.qty).toBe(5);
   });
 });

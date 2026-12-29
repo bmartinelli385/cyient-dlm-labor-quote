@@ -1,26 +1,18 @@
 import * as XLSX from 'xlsx';
-import type { BomAlternate, BomLineItem } from '../types/quote';
+import type {
+  BomAlternate,
+  BomColumnField,
+  BomColumnMapping,
+  BomLineItem,
+  CustomerBomTemplate,
+} from '../types/quote';
 
 export interface ParsedWorkbook {
   sheetNames: string[];
   sheets: Record<string, unknown[][]>;
 }
 
-export interface ColumnMapping {
-  level: number | null;
-  findNumber: number | null;
-  customerPartNumber: number | null;
-  partType: number | null;
-  refDes: number | null;
-  mpn: number | null;
-  manufacturer: number | null;
-  description: number | null;
-  packageFootprint: number | null;
-  qty: number | null;
-  subQty: number | null;
-  uom: number | null;
-  dnp: number | null;
-}
+export type ColumnMapping = BomColumnMapping;
 
 export type RawBomItem = Omit<
   BomLineItem,
@@ -796,4 +788,240 @@ export function extractRawBomItems(
   }
 
   return items;
+}
+
+const ALL_BOM_FIELDS: BomColumnField[] = [
+  'level',
+  'findNumber',
+  'customerPartNumber',
+  'partType',
+  'refDes',
+  'mpn',
+  'manufacturer',
+  'description',
+  'packageFootprint',
+  'qty',
+  'subQty',
+  'uom',
+  'dnp',
+];
+
+export function normalizeHeaderCell(val: unknown): string {
+  return String(val ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+}
+
+export function assessMappingQuality(mapping: ColumnMapping): {
+  complete: boolean;
+  missingRecommended: string[];
+} {
+  const missingRecommended: string[] = [];
+  if (mapping.customerPartNumber === null && mapping.mpn === null) {
+    missingRecommended.push('Customer P/N or MPN');
+  }
+  if (mapping.description === null) {
+    missingRecommended.push('Description');
+  }
+  if (mapping.qty === null && mapping.subQty === null) {
+    missingRecommended.push('Qty');
+  }
+  if (mapping.refDes === null) {
+    missingRecommended.push('Ref Des');
+  }
+  return {
+    complete: missingRecommended.length === 0,
+    missingRecommended,
+  };
+}
+
+export function buildCustomerBomTemplate(params: {
+  id?: string;
+  customer: string;
+  templateName: string;
+  sheetName?: string;
+  headerRowIdx: number;
+  headerRow: unknown[];
+  mapping: ColumnMapping;
+  consolidate: boolean;
+}): CustomerBomTemplate {
+  const columnHeaders: Partial<Record<BomColumnField, string>> = {};
+  for (const field of ALL_BOM_FIELDS) {
+    const colIdx = params.mapping[field];
+    if (colIdx !== null && colIdx >= 0 && colIdx < params.headerRow.length) {
+      const label = String(params.headerRow[colIdx] ?? '').trim();
+      if (label) {
+        columnHeaders[field] = label;
+      }
+    }
+  }
+
+  const fingerprintSet = new Set<string>();
+  for (const cell of params.headerRow) {
+    const norm = normalizeHeaderCell(cell);
+    if (norm) fingerprintSet.add(norm);
+  }
+
+  return {
+    id:
+      params.id ??
+      `bomtpl_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+    customer: params.customer.trim(),
+    templateName: params.templateName.trim() || 'Standard BOM',
+    ...(params.sheetName ? { sheetNameHint: params.sheetName } : {}),
+    headerRowOffset: Math.max(0, params.headerRowIdx),
+    consolidate: params.consolidate,
+    columnHeaders,
+    columnIndices: { ...params.mapping },
+    headerFingerprint: [...fingerprintSet],
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export function applyCustomerBomTemplate(
+  rows: unknown[][],
+  template: CustomerBomTemplate,
+  headerRowIdxOverride?: number
+): { headerRowIdx: number; mapping: ColumnMapping } {
+  const maxIdx = Math.max(0, rows.length - 1);
+  const headerRowIdx =
+    headerRowIdxOverride !== undefined
+      ? Math.max(0, Math.min(headerRowIdxOverride, maxIdx))
+      : Math.max(0, Math.min(template.headerRowOffset, maxIdx));
+
+  const headerRow = rows[headerRowIdx] ?? [];
+  const normCells = headerRow.map((c) => normalizeHeaderCell(c));
+  const usedCols = new Set<number>();
+
+  const mapping: ColumnMapping = {
+    level: null,
+    findNumber: null,
+    customerPartNumber: null,
+    partType: null,
+    refDes: null,
+    mpn: null,
+    manufacturer: null,
+    description: null,
+    packageFootprint: null,
+    qty: null,
+    subQty: null,
+    uom: null,
+    dnp: null,
+  };
+
+  // Pass 1: Match by saved header text (survives reordered / inserted columns)
+  for (const field of ALL_BOM_FIELDS) {
+    const savedHeader = template.columnHeaders[field];
+    if (!savedHeader) continue;
+    const normSaved = normalizeHeaderCell(savedHeader);
+    if (!normSaved) continue;
+    const idx = normCells.findIndex((c, colIdx) => !usedCols.has(colIdx) && c === normSaved);
+    if (idx !== -1) {
+      mapping[field] = idx;
+      usedCols.add(idx);
+    }
+  }
+
+  // Pass 2: Fall back to saved column indices (handles headerless or renamed spreadsheets)
+  for (const field of ALL_BOM_FIELDS) {
+    if (mapping[field] !== null) continue;
+    const savedIdx = template.columnIndices[field];
+    if (
+      savedIdx !== null &&
+      savedIdx >= 0 &&
+      savedIdx < headerRow.length &&
+      !usedCols.has(savedIdx)
+    ) {
+      mapping[field] = savedIdx;
+      usedCols.add(savedIdx);
+    }
+  }
+
+  return { headerRowIdx, mapping };
+}
+
+export function matchCustomerBomTemplate(
+  rows: unknown[][],
+  customer: string,
+  templates: CustomerBomTemplate[]
+): {
+  template: CustomerBomTemplate;
+  headerRowIdx: number;
+  mapping: ColumnMapping;
+  matchReason: 'customer+headers' | 'headers' | 'customer';
+  score: number;
+} | null {
+  if (templates.length === 0 || rows.length === 0) return null;
+  const customerNorm = customer.trim().toLowerCase();
+  const maxScan = Math.min(25, rows.length);
+
+  let best: {
+    template: CustomerBomTemplate;
+    headerRowIdx: number;
+    mapping: ColumnMapping;
+    matchReason: 'customer+headers' | 'headers' | 'customer';
+    score: number;
+  } | null = null;
+
+  for (const template of templates) {
+    const fpSet = new Set(template.headerFingerprint.map((h) => normalizeHeaderCell(h)).filter(Boolean));
+    let bestRow = Math.max(0, Math.min(template.headerRowOffset, rows.length - 1));
+    let bestOverlap = 0;
+
+    if (fpSet.size > 0) {
+      for (let r = 0; r < maxScan; r++) {
+        const row = rows[r];
+        if (!Array.isArray(row)) continue;
+        const rowNormSet = new Set(row.map((c) => normalizeHeaderCell(c)).filter(Boolean));
+        if (rowNormSet.size === 0) continue;
+        let matchedCount = 0;
+        for (const h of fpSet) {
+          if (rowNormSet.has(h)) matchedCount++;
+        }
+        const overlap = matchedCount / Math.max(1, fpSet.size);
+        if (overlap > bestOverlap) {
+          bestOverlap = overlap;
+          bestRow = r;
+        }
+      }
+    }
+
+    const customerMatch =
+      customerNorm !== '' && template.customer.trim().toLowerCase() === customerNorm;
+
+    let matchReason: 'customer+headers' | 'headers' | 'customer' | null = null;
+    let score = 0;
+
+    if (customerMatch && bestOverlap >= 0.4) {
+      matchReason = 'customer+headers';
+      score = 200 + bestOverlap * 100;
+    } else if (fpSet.size >= 3 && bestOverlap >= 0.65) {
+      matchReason = 'headers';
+      score = 100 + bestOverlap * 100;
+    } else if (customerMatch) {
+      matchReason = 'customer';
+      score = 50;
+      bestRow = Math.max(0, Math.min(template.headerRowOffset, rows.length - 1));
+    }
+
+    if (!matchReason) continue;
+
+    if (
+      !best ||
+      score > best.score ||
+      (score === best.score && template.updatedAt.localeCompare(best.template.updatedAt) > 0)
+    ) {
+      const applied = applyCustomerBomTemplate(rows, template, bestRow);
+      best = {
+        template,
+        headerRowIdx: applied.headerRowIdx,
+        mapping: applied.mapping,
+        matchReason,
+        score,
+      };
+    }
+  }
+
+  return best;
 }

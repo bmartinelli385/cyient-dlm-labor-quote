@@ -189,7 +189,7 @@ export function ProcessStandardsView({
     { id: 'depts', label: 'Departments & Matrices', icon: Layers },
     { id: 'mech', label: 'Mechanical Catalog', icon: Wrench },
     { id: 'presets', label: 'Difficulty Presets', icon: RotateCcw },
-    { id: 'apis', label: 'API Keys & Part Cache', icon: KeyRound },
+    { id: 'apis', label: 'APIs, Cache & BOM Formats', icon: KeyRound },
     { id: 'branding', label: 'Branding & Data', icon: Palette },
   ];
 
@@ -1063,6 +1063,110 @@ export function ProcessStandardsView({
                         </td>
                       </tr>
                     ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Learned Customer BOM Formats */}
+          <div className="cyient-card p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Layers className="w-4 h-4 text-[#009CA6]" />
+                <h3 className="font-bold text-sm text-[#373A3D]">
+                  Learned Customer BOM Formats ({(standards.bomTemplates ?? []).length})
+                </h3>
+              </div>
+              <span className="text-[11px] text-[#53565A]">
+                Auto-saved from the BOM Analyzer whenever you map columns for a customer.
+              </span>
+            </div>
+
+            <div className="overflow-x-auto max-h-72 matrix-scroll">
+              <table className="w-full text-xs border-collapse min-w-[760px]">
+                <thead>
+                  <tr className="border-b border-[#E2E5E9] text-[10px] font-bold uppercase text-[#53565A] text-left">
+                    <th className="py-2 pr-3">Customer</th>
+                    <th className="py-2 pr-3">Format Name</th>
+                    <th className="py-2 pr-3 w-20 text-right">Hdr Row</th>
+                    <th className="py-2 pr-3 w-24 text-center">Consolidate</th>
+                    <th className="py-2 pr-3">Mapped Columns</th>
+                    <th className="py-2 pr-3 w-28">Updated</th>
+                    <th className="py-2 w-10"></th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#ECEEEF]">
+                  {(standards.bomTemplates ?? []).length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="py-6 text-center text-[#53565A]">
+                        No customer BOM formats saved yet. Upload a BOM in the BOM Analyzer, adjust columns if needed, and click <strong>Save Customer Format</strong>.
+                      </td>
+                    </tr>
+                  ) : (
+                    (standards.bomTemplates ?? []).map((tpl) => {
+                      const mappedEntries = Object.entries(tpl.columnIndices).filter(
+                        ([, idx]) => idx !== null
+                      );
+                      return (
+                        <tr key={tpl.id}>
+                          <td className="py-2 pr-3 font-bold text-[#373A3D]">{tpl.customer}</td>
+                          <td className="py-2 pr-3 text-[#007377] font-semibold">
+                            {tpl.templateName}
+                          </td>
+                          <td className="py-2 pr-3 text-right font-mono">
+                            {tpl.headerRowOffset + 1}
+                          </td>
+                          <td className="py-2 pr-3 text-center">
+                            {tpl.consolidate ? 'Yes' : 'No'}
+                          </td>
+                          <td className="py-2 pr-3">
+                            <div className="flex flex-wrap gap-1">
+                              {mappedEntries.map(([field, colIdx]) => {
+                                const hdr =
+                                  tpl.columnHeaders[
+                                    field as keyof typeof tpl.columnHeaders
+                                  ];
+                                return (
+                                  <span
+                                    key={field}
+                                    className="px-1.5 py-0.5 rounded bg-[#E6F5F6] text-[#007377] border border-[#99E0E5] text-[10px] font-mono"
+                                  >
+                                    {field}: {hdr || `Col ${(colIdx ?? 0) + 1}`}
+                                  </span>
+                                );
+                              })}
+                            </div>
+                          </td>
+                          <td className="py-2 pr-3 text-[11px] text-[#53565A]">
+                            {tpl.updatedAt.slice(0, 10)}
+                          </td>
+                          <td className="py-2 text-right">
+                            <button
+                              title="Delete saved BOM format"
+                              onClick={() => {
+                                if (
+                                  window.confirm(
+                                    `Delete saved BOM format "${tpl.customer} — ${tpl.templateName}"?`
+                                  )
+                                ) {
+                                  onSaveStandards({
+                                    ...standards,
+                                    bomTemplates: (standards.bomTemplates ?? []).filter(
+                                      (t) => t.id !== tpl.id
+                                    ),
+                                  });
+                                  onNotify(`Deleted BOM format "${tpl.customer} — ${tpl.templateName}".`);
+                                }
+                              }}
+                              className="p-1 text-rose-600 hover:bg-rose-50 rounded cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })
                   )}
                 </tbody>
               </table>

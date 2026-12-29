@@ -446,6 +446,7 @@ export function App() {
             desktopAvailable={desktopInfo.available}
             onChangeQuote={updateActiveQuote}
             onUpdatePartCache={handleSavePartCache}
+            onSaveStandards={handleSaveStandards}
             onNotify={notify}
           />
         )}

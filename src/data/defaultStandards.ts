@@ -287,6 +287,7 @@ export const DEFAULT_STANDARDS: ProcessStandards = {
     appSubtitle: 'Electronics & Box Build Labor Quoting Tool',
     quotePrefix: 'CLQ',
   },
+  bomTemplates: [],
 };
 
 export const DEFAULT_API_CONFIG: ApiConfig = {

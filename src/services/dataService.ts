@@ -75,6 +75,7 @@ function mergeStandards(raw: Partial<ProcessStandards> | null | undefined): Proc
       ...DEFAULT_STANDARDS.branding,
       ...(raw.branding ?? {}),
     },
+    bomTemplates: Array.isArray(raw.bomTemplates) ? raw.bomTemplates : [],
   };
 }
 
