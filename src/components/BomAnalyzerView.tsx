@@ -1,8 +1,12 @@
-import { useMemo, useRef, useState } from 'react';
+import { Fragment, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Copy,
   Database,
   Globe,
+  Layers,
   Loader2,
   Search,
   Sparkles,
@@ -14,6 +18,7 @@ import { SAMPLE_BOM_ROWS } from '../data/sampleQuotes';
 import { dataService } from '../services/dataService';
 import type {
   ApiConfig,
+  BomAlternate,
   BomCategory,
   BomLineItem,
   PartCacheEntry,
@@ -58,6 +63,22 @@ const BOM_CATEGORIES: Array<{ id: BomCategory; label: string; color: string }> =
   { id: 'DNP', label: 'DNP/Ref', color: 'bg-slate-100 text-slate-600 border-slate-300' },
 ];
 
+const MAPPER_FIELDS: Array<{ key: keyof ColumnMapping; label: string }> = [
+  { key: 'findNumber', label: 'Find # (FN)' },
+  { key: 'customerPartNumber', label: 'Customer P/N' },
+  { key: 'partType', label: 'Part Type' },
+  { key: 'description', label: 'Description' },
+  { key: 'qty', label: 'Qty' },
+  { key: 'subQty', label: 'Sub-Item Qty' },
+  { key: 'uom', label: 'UOM' },
+  { key: 'refDes', label: 'Ref Des' },
+  { key: 'manufacturer', label: 'Manufacturer' },
+  { key: 'mpn', label: 'MPN' },
+  { key: 'packageFootprint', label: 'Package / Footprint' },
+  { key: 'level', label: 'Level' },
+  { key: 'dnp', label: 'DNP / Notes' },
+];
+
 export function BomAnalyzerView({
   quote,
   standards,
@@ -73,12 +94,16 @@ export function BomAnalyzerView({
   const [activeSheet, setActiveSheet] = useState<string>('');
   const [headerRowIdx, setHeaderRowIdx] = useState<number>(0);
   const [mapping, setMapping] = useState<ColumnMapping | null>(null);
+  const [consolidate, setConsolidate] = useState(true);
+  const [lastRawRowCount, setLastRawRowCount] = useState<number | null>(null);
   const [showMapper, setShowMapper] = useState(false);
 
   const [search, setSearch] = useState('');
   const [catFilter, setCatFilter] = useState<'ALL' | BomCategory>('ALL');
   const [confFilter, setConfFilter] = useState<'ALL' | 'low' | 'medium' | 'high'>('ALL');
   const [selectedIds, setSelectedIds] = useState<Record<string, boolean>>({});
+  const [expandedAltIds, setExpandedAltIds] = useState<Record<string, boolean>>({});
+  const [expandedRefIds, setExpandedRefIds] = useState<Record<string, boolean>>({});
   const [bulkCategory, setBulkCategory] = useState<BomCategory>('SMD');
   const [bulkRouting, setBulkRouting] = useState<ThRouting>('BW');
 
@@ -92,6 +117,11 @@ export function BomAnalyzerView({
     [quote.bomItems, standards]
   );
 
+  const totalRawRowsDisplay = useMemo(() => {
+    if (lastRawRowCount !== null) return lastRawRowCount;
+    return quote.bomItems.reduce((sum, it) => sum + (it.mergedRowCount || 1), 0);
+  }, [lastRawRowCount, quote.bomItems]);
+
   const activeProviders = useMemo(() => {
     const list: string[] = [];
     if (apiConfig.digikeyClientId && apiConfig.digikeyClientSecret) list.push('DigiKey v4');
@@ -100,12 +130,25 @@ export function BomAnalyzerView({
     return list;
   }, [apiConfig]);
 
-  const loadRowsIntoClassifier = (rows: unknown[][], hdrIdx: number, colMap: ColumnMapping) => {
-    const raw = extractRawBomItems(rows, hdrIdx, colMap);
+  const loadRowsIntoClassifier = (
+    rows: unknown[][],
+    hdrIdx: number,
+    colMap: ColumnMapping,
+    shouldConsolidate = consolidate
+  ) => {
+    const dataRowsCount = Math.max(0, rows.length - hdrIdx - 1);
+    const raw = extractRawBomItems(rows, hdrIdx, colMap, { consolidate: shouldConsolidate });
     const classified = raw.map((r) => classifyBomItem(r, partCache));
+    setLastRawRowCount(dataRowsCount);
     onChangeQuote((q) => ({ ...q, bomItems: classified }));
     setSelectedIds({});
-    onNotify(`Parsed & classified ${classified.length} BOM line items.`);
+    setExpandedAltIds({});
+    setExpandedRefIds({});
+    onNotify(
+      shouldConsolidate && dataRowsCount > classified.length
+        ? `Consolidated ${dataRowsCount} raw rows into ${classified.length} unique BOM items.`
+        : `Parsed & classified ${classified.length} BOM line items.`
+    );
   };
 
   const handleFile = async (file: File) => {
@@ -125,7 +168,7 @@ export function BomAnalyzerView({
       setHeaderRowIdx(detectedHdr);
       setMapping(detectedMap);
       setShowMapper(true);
-      loadRowsIntoClassifier(rows, detectedHdr, detectedMap);
+      loadRowsIntoClassifier(rows, detectedHdr, detectedMap, consolidate);
     } catch (err) {
       onNotify(`Failed to parse BOM: ${(err as Error).message}`, 'error');
     }
@@ -143,7 +186,7 @@ export function BomAnalyzerView({
     setHeaderRowIdx(hdr);
     setMapping(colMap);
     setShowMapper(false);
-    loadRowsIntoClassifier(SAMPLE_BOM_ROWS, hdr, colMap);
+    loadRowsIntoClassifier(SAMPLE_BOM_ROWS, hdr, colMap, consolidate);
   };
 
   const saveEntryToCache = (item: BomLineItem) => {
@@ -155,7 +198,12 @@ export function BomAnalyzerView({
       manufacturer: item.manufacturer,
       description: item.description,
       packageCase: item.packageFootprint,
-      mountingType: item.category === 'SMD' ? 'Surface Mount' : item.category === 'TH' ? 'Through Hole' : item.category,
+      mountingType:
+        item.category === 'SMD'
+          ? 'Surface Mount'
+          : item.category === 'TH'
+            ? 'Through Hole'
+            : item.category,
       category: item.category,
       thRouting: item.thRouting,
       pinCount: item.pinCount,
@@ -190,9 +238,49 @@ export function BomAnalyzerView({
     });
   };
 
+  const promoteAlternate = (itemId: string, altIndex: number) => {
+    onChangeQuote((q) => ({
+      ...q,
+      bomItems: q.bomItems.map((it) => {
+        if (it.id !== itemId) return it;
+        const alts = [...(it.alternates ?? [])];
+        const chosen = alts[altIndex];
+        if (!chosen) return it;
+        alts.splice(altIndex, 1);
+        if (it.manufacturer || it.mpn) {
+          alts.push({
+            manufacturer: it.manufacturer,
+            mpn: it.mpn,
+          });
+        }
+        return {
+          ...it,
+          manufacturer: chosen.manufacturer,
+          mpn: chosen.mpn,
+          alternates: alts,
+          apiNotes: chosen.status ? `Promoted (${chosen.status})` : 'Promoted alternate',
+        };
+      }),
+    }));
+    onNotify('Alternate promoted to primary MPN.');
+  };
+
   const runOnlineLookup = async (targetItems: BomLineItem[]) => {
-    const uniqueMpns = [...new Set(targetItems.map((t) => t.mpn.trim()).filter(Boolean))];
-    if (uniqueMpns.length === 0) {
+    const queryMpns: string[] = [];
+    const seenNorm = new Set<string>();
+    for (const t of targetItems) {
+      const candidate =
+        t.mpn.trim() ||
+        (t.alternates ?? []).find((a) => a.mpn.trim())?.mpn.trim() ||
+        '';
+      if (!candidate) continue;
+      const norm = normalizeMpn(candidate);
+      if (norm && !seenNorm.has(norm)) {
+        seenNorm.add(norm);
+        queryMpns.push(candidate);
+      }
+    }
+    if (queryMpns.length === 0) {
       onNotify('No valid MPNs selected for lookup.', 'warn');
       return;
     }
@@ -201,36 +289,50 @@ export function BomAnalyzerView({
       return;
     }
     setLookupRunning(true);
-    setLookupProgress({ done: 0, total: uniqueMpns.length });
+    setLookupProgress({ done: 0, total: queryMpns.length });
     let matched = 0;
-    const hitMap = new Map<string, ReturnType<typeof Object>>();
+    const hitMap = new Map<string, Parameters<typeof mergeApiLookupResult>[1]>();
     try {
-      // Chunk into small batches of 3 for responsive progress updates
-      for (let i = 0; i < uniqueMpns.length; i += 3) {
-        const chunk = uniqueMpns.slice(i, i + 3);
+      for (let i = 0; i < queryMpns.length; i += 3) {
+        const chunk = queryMpns.slice(i, i + 3);
         const results = await dataService.lookupPartsOnline(chunk, false);
         for (const r of results) {
           hitMap.set(normalizeMpn(r.mpn), r);
           if (r.found) matched++;
         }
-        setLookupProgress({ done: Math.min(i + chunk.length, uniqueMpns.length), total: uniqueMpns.length });
+        setLookupProgress({
+          done: Math.min(i + chunk.length, queryMpns.length),
+          total: queryMpns.length,
+        });
       }
       onChangeQuote((q) => ({
         ...q,
         bomItems: q.bomItems.map((it) => {
-          const hit = hitMap.get(normalizeMpn(it.mpn));
+          const hit =
+            hitMap.get(normalizeMpn(it.mpn)) ??
+            (it.alternates ?? [])
+              .map((a) => hitMap.get(normalizeMpn(a.mpn)))
+              .find((h) => h?.found);
           if (!hit) return it;
-          return mergeApiLookupResult(it, hit as Parameters<typeof mergeApiLookupResult>[1]);
+          return mergeApiLookupResult(it, hit);
         }),
       }));
-      // Refresh local part cache from backend
       const freshCache = await dataService.loadPartCache();
       onUpdatePartCache(freshCache);
-      onNotify(`Online lookup complete: ${matched} of ${uniqueMpns.length} MPNs matched.`);
+      onNotify(`Online lookup complete: ${matched} of ${queryMpns.length} MPNs matched.`);
     } catch (err) {
       onNotify(`Lookup failed: ${(err as Error).message}`, 'error');
     } finally {
       setLookupRunning(false);
+    }
+  };
+
+  const copyRefDes = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      onNotify('Copied Ref Designators to clipboard.');
+    } catch {
+      onNotify('Clipboard unavailable in this context.', 'warn');
     }
   };
 
@@ -241,12 +343,22 @@ export function BomAnalyzerView({
       .filter((it) => confFilter === 'ALL' || it.confidence === confFilter)
       .filter((it) => {
         if (!term) return true;
+        const altMatch = (it.alternates ?? []).some(
+          (a) =>
+            a.mpn.toLowerCase().includes(term) ||
+            a.manufacturer.toLowerCase().includes(term) ||
+            (a.customerPartNumber ?? '').toLowerCase().includes(term)
+        );
         return (
+          (it.findNumber ?? '').toLowerCase().includes(term) ||
+          (it.customerPartNumber ?? '').toLowerCase().includes(term) ||
           it.mpn.toLowerCase().includes(term) ||
+          it.manufacturer.toLowerCase().includes(term) ||
           it.description.toLowerCase().includes(term) ||
           it.refDes.toLowerCase().includes(term) ||
           it.packageFootprint.toLowerCase().includes(term) ||
-          it.assemblyGroup.toLowerCase().includes(term)
+          it.assemblyGroup.toLowerCase().includes(term) ||
+          altMatch
         );
       });
   }, [quote.bomItems, search, catFilter, confFilter]);
@@ -274,7 +386,8 @@ export function BomAnalyzerView({
           bwCodes: summary.bwCodes,
           bwComponents: summary.bwParts,
           preppedMilSpecPartsPer: summary.milSpecPrepParts,
-          preppedPartsKitting: summary.milSpecPrepParts > 0 ? true : q.thruHole.preppedPartsKitting,
+          preppedPartsKitting:
+            summary.milSpecPrepParts > 0 ? true : q.thruHole.preppedPartsKitting,
         },
         waveSs: {
           ...q.waveSs,
@@ -331,11 +444,25 @@ export function BomAnalyzerView({
       return next;
     });
     setShowApplyModal(false);
-    onNotify('BOM counts applied to Quote Builder' + (includeSuggestedMech ? ' & Mechanical Builder.' : '.'));
+    onNotify(
+      'BOM counts applied to Quote Builder' +
+        (includeSuggestedMech ? ' & Mechanical Builder.' : '.')
+    );
   };
 
   const sheetRows = workbook?.sheets[activeSheet] ?? [];
   const headerCells = sheetRows[headerRowIdx] ?? [];
+
+  const getAltStatusBadge = (alt: BomAlternate) => {
+    const st = alt.status ?? '';
+    if (/DISCONTINUED|OBSOLETE|EOL|TRANSFERRED/i.test(st)) {
+      return 'bg-rose-50 text-rose-700 border-rose-200';
+    }
+    if (/PREFERRED/i.test(st)) {
+      return 'bg-emerald-50 text-emerald-700 border-emerald-200';
+    }
+    return 'bg-slate-100 text-slate-700 border-slate-200';
+  };
 
   return (
     <div className="space-y-5">
@@ -354,9 +481,11 @@ export function BomAnalyzerView({
             <Upload className="w-6 h-6" />
           </div>
           <div>
-            <h3 className="font-bold text-sm text-[#373A3D]">Upload Customer BOM (.xlsx, .xls, .csv, .tsv)</h3>
+            <h3 className="font-bold text-sm text-[#373A3D]">
+              Upload Customer BOM (.xlsx, .xls, .csv, .tsv)
+            </h3>
             <p className="text-xs text-[#53565A]">
-              Auto-skips title blocks, parses multi-level assemblies &amp; &ldquo;AR&rdquo; chemicals, flags BGA/QFN X-Ray &amp; fine-pitch parts, and routes TH (BW/SS/AW).
+              Maps FN (Find #), Customer P/N, Description, Qty, Manufacturer, MPN, and RefDes — consolidates exploded rows &amp; folds alternates automatically.
             </p>
           </div>
         </div>
@@ -384,8 +513,8 @@ export function BomAnalyzerView({
       {/* Collapsible Sheet & Column Mapper */}
       {workbook && mapping && (
         <div className="cyient-card p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-3 text-xs">
               <span className="font-bold text-[#373A3D]">Sheet:</span>
               <select
                 className="cyient-input w-56 text-xs py-1"
@@ -398,11 +527,13 @@ export function BomAnalyzerView({
                   setActiveSheet(s);
                   setHeaderRowIdx(hdr);
                   setMapping(colMap);
-                  loadRowsIntoClassifier(rows, hdr, colMap);
+                  loadRowsIntoClassifier(rows, hdr, colMap, consolidate);
                 }}
               >
                 {workbook.sheetNames.map((s) => (
-                  <option key={s} value={s}>{s}</option>
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
                 ))}
               </select>
               <span className="font-bold text-[#373A3D]">Header Row:</span>
@@ -413,18 +544,43 @@ export function BomAnalyzerView({
                 className="cyient-input w-16 text-xs font-mono py-1"
                 value={headerRowIdx + 1}
                 onChange={(e) => {
-                  const idx = Math.max(0, Math.min(sheetRows.length - 1, (parseInt(e.target.value, 10) || 1) - 1));
+                  const idx = Math.max(
+                    0,
+                    Math.min(sheetRows.length - 1, (parseInt(e.target.value, 10) || 1) - 1)
+                  );
                   setHeaderRowIdx(idx);
                   setMapping(autoMapColumns(sheetRows[idx] ?? []));
                 }}
               />
+              <label className="flex items-center gap-1.5 font-semibold text-[#373A3D] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={consolidate}
+                  onChange={(e) => {
+                    const nextVal = e.target.checked;
+                    setConsolidate(nextVal);
+                    loadRowsIntoClassifier(sheetRows, headerRowIdx, mapping, nextVal);
+                  }}
+                  className="accent-[#009CA6]"
+                />
+                Consolidate duplicate part #s &amp; alternates
+              </label>
+              {quote.bomItems.length > 0 && totalRawRowsDisplay > quote.bomItems.length && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#E6F5F6] text-[#007377] font-mono text-[11px] font-semibold">
+                  <Layers className="w-3 h-3" />
+                  {totalRawRowsDisplay} raw rows → {quote.bomItems.length} unique items
+                </span>
+              )}
             </div>
             <div className="flex items-center gap-2">
-              <button onClick={() => setShowMapper((v) => !v)} className="cyient-btn-secondary text-xs py-1">
+              <button
+                onClick={() => setShowMapper((v) => !v)}
+                className="cyient-btn-secondary text-xs py-1"
+              >
                 {showMapper ? 'Hide Column Map' : 'Edit Column Map'}
               </button>
               <button
-                onClick={() => loadRowsIntoClassifier(sheetRows, headerRowIdx, mapping)}
+                onClick={() => loadRowsIntoClassifier(sheetRows, headerRowIdx, mapping, consolidate)}
                 className="cyient-btn-primary text-xs py-1"
               >
                 Re-parse BOM
@@ -433,16 +589,16 @@ export function BomAnalyzerView({
           </div>
 
           {showMapper && (
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-3 pt-2 border-t border-[#ECEEEF]">
-              {(Object.keys(mapping) as Array<keyof ColumnMapping>).map((field) => (
-                <div key={field}>
-                  <label className="cyient-label capitalize">{field.replace(/([A-Z])/g, ' $1')}</label>
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 pt-2 border-t border-[#ECEEEF]">
+              {MAPPER_FIELDS.map(({ key, label }) => (
+                <div key={key}>
+                  <label className="cyient-label">{label}</label>
                   <select
                     className="cyient-input text-xs py-1"
-                    value={mapping[field] ?? ''}
+                    value={mapping[key] ?? ''}
                     onChange={(e) => {
                       const val = e.target.value === '' ? null : Number(e.target.value);
-                      setMapping((prev) => (prev ? { ...prev, [field]: val } : prev));
+                      setMapping((prev) => (prev ? { ...prev, [key]: val } : prev));
                     }}
                   >
                     <option value="">(Unmapped)</option>
@@ -466,12 +622,16 @@ export function BomAnalyzerView({
             <div className="cyient-card p-3 border-t-2 border-t-teal-500">
               <div className="text-[10px] font-bold uppercase text-teal-800">SMD</div>
               <div className="font-mono text-lg font-bold text-[#373A3D]">{summary.smdParts}</div>
-              <div className="text-[10px] text-[#53565A]">{summary.smdCodes} codes • {summary.xrayParts} X-Ray</div>
+              <div className="text-[10px] text-[#53565A]">
+                {summary.smdCodes} codes • {summary.xrayParts} X-Ray
+              </div>
             </div>
             <div className="cyient-card p-3 border-t-2 border-t-sky-500">
               <div className="text-[10px] font-bold uppercase text-sky-800">Thru-Hole</div>
               <div className="font-mono text-lg font-bold text-[#373A3D]">{summary.thParts}</div>
-              <div className="text-[10px] text-[#53565A]">BW {summary.bwParts} • SS {summary.ssParts} • AW {summary.awParts}</div>
+              <div className="text-[10px] text-[#53565A]">
+                BW {summary.bwParts} • SS {summary.ssParts} • AW {summary.awParts}
+              </div>
             </div>
             <div className="cyient-card p-3 border-t-2 border-t-amber-500">
               <div className="text-[10px] font-bold uppercase text-amber-800">Mechanical</div>
@@ -480,8 +640,12 @@ export function BomAnalyzerView({
             </div>
             <div className="cyient-card p-3 border-t-2 border-t-purple-500">
               <div className="text-[10px] font-bold uppercase text-purple-800">Chemicals</div>
-              <div className="font-mono text-lg font-bold text-[#373A3D]">{summary.chemicalCodes}</div>
-              <div className="text-[10px] text-[#53565A]">{summary.chemicalArLines} &ldquo;AR&rdquo; lines</div>
+              <div className="font-mono text-lg font-bold text-[#373A3D]">
+                {summary.chemicalCodes}
+              </div>
+              <div className="text-[10px] text-[#53565A]">
+                {summary.chemicalArLines} &ldquo;AR&rdquo; lines
+              </div>
             </div>
             <div className="cyient-card p-3 border-t-2 border-t-indigo-500">
               <div className="text-[10px] font-bold uppercase text-indigo-800">Cable/Wire</div>
@@ -495,7 +659,9 @@ export function BomAnalyzerView({
             </div>
             <div className="cyient-card p-3 border-t-2 border-t-orange-500">
               <div className="text-[10px] font-bold uppercase text-orange-800">Labels/Pack</div>
-              <div className="font-mono text-lg font-bold text-[#373A3D]">{summary.labelPackParts}</div>
+              <div className="font-mono text-lg font-bold text-[#373A3D]">
+                {summary.labelPackParts}
+              </div>
               <div className="text-[10px] text-[#53565A]">{summary.labelPackCodes} codes</div>
             </div>
             <div className="cyient-card p-3 border-t-2 border-t-slate-400">
@@ -514,18 +680,26 @@ export function BomAnalyzerView({
               </span>
               <span className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-[#E6F5F6] text-[#007377] font-semibold">
                 <Globe className="w-3.5 h-3.5" />
-                {activeProviders.length > 0 ? activeProviders.join(' → ') : 'Offline heuristics only'}
+                {activeProviders.length > 0
+                  ? activeProviders.join(' → ')
+                  : 'Offline heuristics only'}
               </span>
               <button
                 disabled={lookupRunning || summary.lowConfidenceCount === 0}
                 onClick={() =>
                   void runOnlineLookup(
-                    quote.bomItems.filter((it) => it.confidence === 'low' && it.category !== 'DNP')
+                    quote.bomItems.filter(
+                      (it) => it.confidence === 'low' && it.category !== 'DNP'
+                    )
                   )
                 }
                 className="cyient-btn-secondary text-xs py-1 disabled:opacity-40"
               >
-                {lookupRunning ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Globe className="w-3.5 h-3.5" />}
+                {lookupRunning ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Globe className="w-3.5 h-3.5" />
+                )}
                 Lookup Low-Confidence ({summary.lowConfidenceCount})
               </button>
               <button
@@ -551,11 +725,11 @@ export function BomAnalyzerView({
           {/* Search, Filters & Bulk Actions */}
           <div className="cyient-card p-3 flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2 flex-1">
-              <div className="relative w-64">
+              <div className="relative w-72">
                 <Search className="w-3.5 h-3.5 text-[#53565A] absolute left-2.5 top-1/2 -translate-y-1/2" />
                 <input
                   className="cyient-input pl-8 text-xs py-1.5"
-                  placeholder="Filter MPN, RefDes, desc, package..."
+                  placeholder="Search FN, CPN, Mfr, MPN, alts, RefDes..."
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                 />
@@ -567,19 +741,26 @@ export function BomAnalyzerView({
               >
                 <option value="ALL">All Categories</option>
                 {BOM_CATEGORIES.map((c) => (
-                  <option key={c.id} value={c.id}>{c.label}</option>
+                  <option key={c.id} value={c.id}>
+                    {c.label}
+                  </option>
                 ))}
               </select>
               <select
                 className="cyient-input w-36 text-xs py-1.5"
                 value={confFilter}
-                onChange={(e) => setConfFilter(e.target.value as 'ALL' | 'low' | 'medium' | 'high')}
+                onChange={(e) =>
+                  setConfFilter(e.target.value as 'ALL' | 'low' | 'medium' | 'high')
+                }
               >
                 <option value="ALL">All Confidence</option>
                 <option value="low">Low Confidence</option>
                 <option value="medium">Medium</option>
                 <option value="high">High</option>
               </select>
+              <span className="text-[11px] text-[#53565A] font-mono">
+                Showing {filteredItems.length} of {quote.bomItems.length}
+              </span>
             </div>
 
             {selectedList.length > 0 && (
@@ -591,7 +772,9 @@ export function BomAnalyzerView({
                   onChange={(e) => setBulkCategory(e.target.value as BomCategory)}
                 >
                   {BOM_CATEGORIES.map((c) => (
-                    <option key={c.id} value={c.id}>{c.label}</option>
+                    <option key={c.id} value={c.id}>
+                      {c.label}
+                    </option>
                   ))}
                 </select>
                 <button
@@ -646,14 +829,17 @@ export function BomAnalyzerView({
 
           {/* Classification Table */}
           <div className="cyient-card overflow-hidden">
-            <div className="overflow-x-auto matrix-scroll max-h-[55vh]">
-              <table className="w-full text-[11px] border-collapse min-w-[1160px]">
+            <div className="overflow-x-auto matrix-scroll max-h-[60vh]">
+              <table className="w-full text-[11px] border-collapse min-w-[1440px]">
                 <thead className="sticky top-0 z-10 bg-[#F8FAFB] border-b border-[#E2E5E9] text-[10px] font-bold uppercase text-[#53565A] text-left">
                   <tr>
                     <th className="py-2.5 px-2 w-8">
                       <input
                         type="checkbox"
-                        checked={filteredItems.length > 0 && filteredItems.every((it) => selectedIds[it.id])}
+                        checked={
+                          filteredItems.length > 0 &&
+                          filteredItems.every((it) => selectedIds[it.id])
+                        }
                         onChange={(e) => {
                           const next: Record<string, boolean> = {};
                           if (e.target.checked) {
@@ -664,173 +850,379 @@ export function BomAnalyzerView({
                         className="accent-[#009CA6]"
                       />
                     </th>
-                    <th className="py-2.5 px-2 w-24">Level / Group</th>
-                    <th className="py-2.5 px-2 w-20">RefDes</th>
-                    <th className="py-2.5 px-2 w-36">MPN</th>
-                    <th className="py-2.5 px-2">Description / Pkg</th>
-                    <th className="py-2.5 px-2 w-14 text-right">Qty</th>
+                    <th className="py-2.5 px-2 w-16">FN</th>
+                    <th className="py-2.5 px-2 w-32">Customer P/N</th>
+                    <th className="py-2.5 px-2 w-60">Description</th>
+                    <th className="py-2.5 px-2 w-16 text-right">Qty</th>
+                    <th className="py-2.5 px-2 w-52">Manufacturer &amp; MPN</th>
+                    <th className="py-2.5 px-2 w-52">Ref Designators</th>
                     <th className="py-2.5 px-2 w-28">Category</th>
-                    <th className="py-2.5 px-2 w-20">TH Route</th>
+                    <th className="py-2.5 px-2 w-18">TH Route</th>
                     <th className="py-2.5 px-2 w-14 text-right">Pins</th>
-                    <th className="py-2.5 px-2 w-28">Flags</th>
+                    <th className="py-2.5 px-2 w-24">Flags</th>
                     <th className="py-2.5 px-2 w-24">Source / Conf</th>
-                    <th className="py-2.5 px-2 w-16 text-center">Cache</th>
+                    <th className="py-2.5 px-2 w-12 text-center">Cache</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#ECEEEF]">
                   {filteredItems.map((it) => {
                     const catMeta = BOM_CATEGORIES.find((c) => c.id === it.category)!;
+                    const alts = it.alternates ?? [];
+                    const refList = it.refDesList ?? (it.refDes ? [it.refDes] : []);
+                    const mergedCount = it.mergedRowCount ?? 1;
+                    const altExpanded = !!expandedAltIds[it.id];
+                    const refExpanded = !!expandedRefIds[it.id];
+                    const refPreview =
+                      refList.length > 4
+                        ? `${refList.slice(0, 4).join(', ')}`
+                        : refList.join(', ') || '—';
+
                     return (
-                      <tr key={it.id} className={`hover:bg-[#F7FBFB] ${it.category === 'DNP' ? 'opacity-60' : ''}`}>
-                        <td className="py-1.5 px-2">
-                          <input
-                            type="checkbox"
-                            checked={!!selectedIds[it.id]}
-                            onChange={(e) =>
-                              setSelectedIds((prev) => ({ ...prev, [it.id]: e.target.checked }))
-                            }
-                            className="accent-[#009CA6]"
-                          />
-                        </td>
-                        <td className="py-1.5 px-2">
-                          <span className="font-mono text-[10px] text-[#53565A]">{it.level || '—'}</span>
-                          <div className="text-[10px] font-semibold text-[#373A3D] truncate max-w-[96px]">
-                            {it.assemblyGroup}
-                          </div>
-                        </td>
-                        <td className="py-1.5 px-2 font-mono text-[10px] text-[#373A3D] truncate max-w-[85px]" title={it.refDes}>
-                          {it.refDes || '—'}
-                        </td>
-                        <td className="py-1.5 px-2 font-mono font-semibold text-[#007377] truncate max-w-[150px]" title={it.mpn}>
-                          {it.mpn || '—'}
-                        </td>
-                        <td className="py-1.5 px-2">
-                          <div className="text-[#373A3D] truncate max-w-[260px]" title={it.description}>{it.description}</div>
-                          <div className="text-[10px] text-[#53565A] font-mono">
-                            {it.packageFootprint || 'No pkg'} {it.apiNotes ? `• ${it.apiNotes}` : ''}
-                          </div>
-                        </td>
-                        <td className="py-1.5 px-2 text-right font-mono font-bold">
-                          {it.isAsRequired ? (
-                            <span className="px-1.5 py-0.5 rounded bg-purple-100 text-purple-800 text-[10px]">AR</span>
-                          ) : (
-                            it.qtyPerAssembly
-                          )}
-                        </td>
-                        <td className="py-1.5 px-2">
-                          <select
-                            className={`text-[11px] font-semibold px-1.5 py-0.5 rounded border w-full cursor-pointer ${catMeta.color}`}
-                            value={it.category}
-                            onChange={(e) => {
-                              const nextCat = e.target.value as BomCategory;
-                              updateBomItem(
-                                it.id,
-                                {
-                                  category: nextCat,
-                                  thRouting: nextCat === 'TH' ? (it.thRouting ?? 'BW') : null,
-                                },
-                                it.rememberMpn
-                              );
-                            }}
-                          >
-                            {BOM_CATEGORIES.map((c) => (
-                              <option key={c.id} value={c.id}>{c.label}</option>
-                            ))}
-                          </select>
-                        </td>
-                        <td className="py-1.5 px-2">
-                          {it.category === 'TH' ? (
-                            <select
-                              className="cyient-input text-[11px] py-0.5 px-1"
-                              value={it.thRouting ?? 'BW'}
-                              onChange={(e) =>
-                                updateBomItem(it.id, { thRouting: e.target.value as ThRouting }, it.rememberMpn)
-                              }
-                            >
-                              <option value="BW">BW</option>
-                              <option value="SS">SS</option>
-                              <option value="AW">AW</option>
-                            </select>
-                          ) : (
-                            <span className="text-slate-300">—</span>
-                          )}
-                        </td>
-                        <td className="py-1.5 px-2 text-right">
-                          {it.category === 'TH' ? (
+                      <Fragment key={it.id}>
+                        <tr
+                          className={`hover:bg-[#F7FBFB] align-top ${it.category === 'DNP' ? 'opacity-60' : ''}`}
+                        >
+                          <td className="py-2 px-2">
                             <input
-                              type="number"
-                              min={0}
-                              className="cyient-input text-[11px] py-0.5 px-1 text-right font-mono w-12"
-                              value={it.pinCount}
+                              type="checkbox"
+                              checked={!!selectedIds[it.id]}
                               onChange={(e) =>
-                                updateBomItem(it.id, { pinCount: Math.max(0, parseInt(e.target.value, 10) || 0) })
+                                setSelectedIds((prev) => ({ ...prev, [it.id]: e.target.checked }))
                               }
+                              className="accent-[#009CA6]"
                             />
-                          ) : (
-                            <span className="text-slate-300">—</span>
-                          )}
-                        </td>
-                        <td className="py-1.5 px-2">
-                          <div className="flex flex-wrap gap-1">
-                            {it.category === 'SMD' && (
-                              <>
-                                <button
-                                  onClick={() => updateBomItem(it.id, { xrayFlag: !it.xrayFlag }, it.rememberMpn)}
-                                  className={`px-1.5 py-0.5 rounded text-[9px] font-bold border cursor-pointer ${
-                                    it.xrayFlag ? 'bg-amber-100 text-amber-900 border-amber-300' : 'bg-white text-slate-400 border-slate-200'
-                                  }`}
-                                >
-                                  XRAY
-                                </button>
-                                <button
-                                  onClick={() =>
-                                    updateBomItem(it.id, { handSolderSmtFlag: !it.handSolderSmtFlag })
-                                  }
-                                  className={`px-1.5 py-0.5 rounded text-[9px] font-bold border cursor-pointer ${
-                                    it.handSolderSmtFlag ? 'bg-rose-100 text-rose-800 border-rose-300' : 'bg-white text-slate-400 border-slate-200'
-                                  }`}
-                                >
-                                  HAND
-                                </button>
-                              </>
+                          </td>
+
+                          {/* FN (Find #) */}
+                          <td className="py-2 px-2">
+                            <div className="font-mono font-bold text-[#373A3D]">
+                              {it.findNumber || '—'}
+                            </div>
+                            {it.level && (
+                              <span className="inline-block mt-0.5 px-1 rounded bg-slate-100 text-slate-600 text-[9px] font-mono">
+                                L{it.level}
+                              </span>
                             )}
-                            {it.finePitchFlag && (
-                              <span className="px-1 py-0.5 rounded text-[9px] font-bold bg-blue-100 text-blue-800">FP</span>
+                          </td>
+
+                          {/* Customer P/N */}
+                          <td className="py-2 px-2">
+                            <div
+                              className="font-mono font-bold text-[#007377] break-all"
+                              title={it.customerPartNumber}
+                            >
+                              {it.customerPartNumber || '—'}
+                            </div>
+                            {it.partType && (
+                              <div className="text-[9px] text-[#53565A] truncate max-w-[120px]">
+                                {it.partType}
+                              </div>
                             )}
-                          </div>
-                        </td>
-                        <td className="py-1.5 px-2">
-                          <span
-                            className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold capitalize ${
-                              it.confidence === 'high'
-                                ? 'bg-emerald-50 text-emerald-700'
-                                : it.confidence === 'medium'
-                                  ? 'bg-amber-50 text-amber-700'
-                                  : 'bg-rose-50 text-rose-700'
-                            }`}
-                          >
-                            {it.source} • {it.confidence}
-                          </span>
-                        </td>
-                        <td className="py-1.5 px-2 text-center">
-                          <button
-                            disabled={!it.mpn}
-                            onClick={() => {
-                              const nextRemember = !it.rememberMpn;
-                              updateBomItem(it.id, { rememberMpn: nextRemember }, nextRemember);
-                              if (nextRemember) {
-                                onNotify(`Saved ${it.mpn} to local part cache.`);
-                              }
-                            }}
-                            title="Save MPN classification to learned part cache"
-                            className={`p-1 rounded cursor-pointer disabled:opacity-30 ${
-                              it.rememberMpn ? 'text-[#007377] bg-[#E6F5F6]' : 'text-slate-400 hover:bg-slate-100'
-                            }`}
-                          >
-                            <Database className="w-3.5 h-3.5" />
-                          </button>
-                        </td>
-                      </tr>
+                          </td>
+
+                          {/* Description */}
+                          <td className="py-2 px-2">
+                            <div
+                              className="text-[#373A3D] leading-snug line-clamp-2"
+                              title={it.description}
+                            >
+                              {it.description || '—'}
+                            </div>
+                            <div className="text-[10px] text-[#53565A] font-mono mt-0.5">
+                              {it.packageFootprint || ''}
+                              {it.uom ? `${it.packageFootprint ? ' • ' : ''}${it.uom}` : ''}
+                              {it.apiNotes ? ` • ${it.apiNotes}` : ''}
+                            </div>
+                          </td>
+
+                          {/* Qty */}
+                          <td className="py-2 px-2 text-right font-mono">
+                            {it.isAsRequired ? (
+                              <span className="px-1.5 py-0.5 rounded bg-purple-100 text-purple-800 text-[10px] font-bold">
+                                AR
+                              </span>
+                            ) : (
+                              <div className="font-bold text-[#373A3D]">{it.qtyPerAssembly}</div>
+                            )}
+                            {mergedCount > 1 && (
+                              <div
+                                className="inline-block mt-0.5 px-1 rounded bg-[#E6F5F6] text-[#007377] text-[9px] font-semibold"
+                                title={`Consolidated from ${mergedCount} raw BOM rows`}
+                              >
+                                ×{mergedCount} rows
+                              </div>
+                            )}
+                          </td>
+
+                          {/* Manufacturer & MPN + Alternates */}
+                          <td className="py-2 px-2">
+                            <div className="font-semibold text-[#373A3D] truncate max-w-[200px]" title={it.manufacturer}>
+                              {it.manufacturer || <span className="text-slate-300 font-normal">—</span>}
+                            </div>
+                            <div className="font-mono text-[#007377] truncate max-w-[200px]" title={it.mpn}>
+                              {it.mpn || <span className="text-slate-300">—</span>}
+                            </div>
+                            {alts.length > 0 && (
+                              <button
+                                onClick={() =>
+                                  setExpandedAltIds((prev) => ({ ...prev, [it.id]: !prev[it.id] }))
+                                }
+                                className="mt-1 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[9px] font-bold hover:bg-indigo-100 cursor-pointer"
+                              >
+                                {altExpanded ? (
+                                  <ChevronDown className="w-2.5 h-2.5" />
+                                ) : (
+                                  <ChevronRight className="w-2.5 h-2.5" />
+                                )}
+                                +{alts.length} alt{alts.length === 1 ? '' : 's'}
+                              </button>
+                            )}
+                          </td>
+
+                          {/* Ref Designators */}
+                          <td className="py-2 px-2">
+                            <div className="flex items-start justify-between gap-1">
+                              <div className="font-mono text-[10px] text-[#373A3D] leading-snug break-words">
+                                {refExpanded ? refList.join(', ') : refPreview}
+                                {refList.length > 4 && !refExpanded && (
+                                  <button
+                                    onClick={() =>
+                                      setExpandedRefIds((prev) => ({ ...prev, [it.id]: true }))
+                                    }
+                                    className="ml-1 text-[#007377] font-sans font-bold hover:underline cursor-pointer"
+                                  >
+                                    +{refList.length - 4} more
+                                  </button>
+                                )}
+                                {refList.length > 4 && refExpanded && (
+                                  <button
+                                    onClick={() =>
+                                      setExpandedRefIds((prev) => ({ ...prev, [it.id]: false }))
+                                    }
+                                    className="ml-1 text-[#007377] font-sans font-bold hover:underline cursor-pointer"
+                                  >
+                                    collapse
+                                  </button>
+                                )}
+                              </div>
+                              {refList.length > 0 && (
+                                <button
+                                  onClick={() => void copyRefDes(refList.join(', '))}
+                                  title="Copy all Ref Designators"
+                                  className="p-0.5 text-slate-400 hover:text-[#007377] hover:bg-[#E6F5F6] rounded shrink-0 cursor-pointer"
+                                >
+                                  <Copy className="w-3 h-3" />
+                                </button>
+                              )}
+                            </div>
+                          </td>
+
+                          {/* Category */}
+                          <td className="py-2 px-2">
+                            <select
+                              className={`text-[11px] font-semibold px-1.5 py-0.5 rounded border w-full cursor-pointer ${catMeta.color}`}
+                              value={it.category}
+                              onChange={(e) => {
+                                const nextCat = e.target.value as BomCategory;
+                                updateBomItem(
+                                  it.id,
+                                  {
+                                    category: nextCat,
+                                    thRouting: nextCat === 'TH' ? (it.thRouting ?? 'BW') : null,
+                                  },
+                                  it.rememberMpn
+                                );
+                              }}
+                            >
+                              {BOM_CATEGORIES.map((c) => (
+                                <option key={c.id} value={c.id}>
+                                  {c.label}
+                                </option>
+                              ))}
+                            </select>
+                          </td>
+
+                          {/* TH Route */}
+                          <td className="py-2 px-2">
+                            {it.category === 'TH' ? (
+                              <select
+                                className="cyient-input text-[11px] py-0.5 px-1"
+                                value={it.thRouting ?? 'BW'}
+                                onChange={(e) =>
+                                  updateBomItem(
+                                    it.id,
+                                    { thRouting: e.target.value as ThRouting },
+                                    it.rememberMpn
+                                  )
+                                }
+                              >
+                                <option value="BW">BW</option>
+                                <option value="SS">SS</option>
+                                <option value="AW">AW</option>
+                              </select>
+                            ) : (
+                              <span className="text-slate-300">—</span>
+                            )}
+                          </td>
+
+                          {/* Pins */}
+                          <td className="py-2 px-2 text-right">
+                            {it.category === 'TH' ? (
+                              <input
+                                type="number"
+                                min={0}
+                                className="cyient-input text-[11px] py-0.5 px-1 text-right font-mono w-12"
+                                value={it.pinCount}
+                                onChange={(e) =>
+                                  updateBomItem(it.id, {
+                                    pinCount: Math.max(0, parseInt(e.target.value, 10) || 0),
+                                  })
+                                }
+                              />
+                            ) : (
+                              <span className="text-slate-300">—</span>
+                            )}
+                          </td>
+
+                          {/* Flags */}
+                          <td className="py-2 px-2">
+                            <div className="flex flex-wrap gap-1">
+                              {it.category === 'SMD' && (
+                                <>
+                                  <button
+                                    onClick={() =>
+                                      updateBomItem(
+                                        it.id,
+                                        { xrayFlag: !it.xrayFlag },
+                                        it.rememberMpn
+                                      )
+                                    }
+                                    className={`px-1.5 py-0.5 rounded text-[9px] font-bold border cursor-pointer ${
+                                      it.xrayFlag
+                                        ? 'bg-amber-100 text-amber-900 border-amber-300'
+                                        : 'bg-white text-slate-400 border-slate-200'
+                                    }`}
+                                  >
+                                    XRAY
+                                  </button>
+                                  <button
+                                    onClick={() =>
+                                      updateBomItem(it.id, {
+                                        handSolderSmtFlag: !it.handSolderSmtFlag,
+                                      })
+                                    }
+                                    className={`px-1.5 py-0.5 rounded text-[9px] font-bold border cursor-pointer ${
+                                      it.handSolderSmtFlag
+                                        ? 'bg-rose-100 text-rose-800 border-rose-300'
+                                        : 'bg-white text-slate-400 border-slate-200'
+                                    }`}
+                                  >
+                                    HAND
+                                  </button>
+                                </>
+                              )}
+                              {it.finePitchFlag && (
+                                <span className="px-1 py-0.5 rounded text-[9px] font-bold bg-blue-100 text-blue-800">
+                                  FP
+                                </span>
+                              )}
+                            </div>
+                          </td>
+
+                          {/* Source / Conf */}
+                          <td className="py-2 px-2">
+                            <span
+                              className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold capitalize ${
+                                it.confidence === 'high'
+                                  ? 'bg-emerald-50 text-emerald-700'
+                                  : it.confidence === 'medium'
+                                    ? 'bg-amber-50 text-amber-700'
+                                    : 'bg-rose-50 text-rose-700'
+                              }`}
+                            >
+                              {it.source} • {it.confidence}
+                            </span>
+                          </td>
+
+                          {/* Cache */}
+                          <td className="py-2 px-2 text-center">
+                            <button
+                              disabled={!it.mpn}
+                              onClick={() => {
+                                const nextRemember = !it.rememberMpn;
+                                updateBomItem(it.id, { rememberMpn: nextRemember }, nextRemember);
+                                if (nextRemember) {
+                                  onNotify(`Saved ${it.mpn} to local part cache.`);
+                                }
+                              }}
+                              title="Save MPN classification to learned part cache"
+                              className={`p-1 rounded cursor-pointer disabled:opacity-30 ${
+                                it.rememberMpn
+                                  ? 'text-[#007377] bg-[#E6F5F6]'
+                                  : 'text-slate-400 hover:bg-slate-100'
+                              }`}
+                            >
+                              <Database className="w-3.5 h-3.5" />
+                            </button>
+                          </td>
+                        </tr>
+
+                        {/* Expandable Alternates Drawer */}
+                        {altExpanded && alts.length > 0 && (
+                          <tr className="bg-indigo-50/40">
+                            <td colSpan={13} className="px-6 py-2.5">
+                              <div className="text-[10px] font-bold uppercase text-indigo-800 mb-1.5">
+                                Approved Alternates for {it.customerPartNumber || it.mpn} ({alts.length})
+                              </div>
+                              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
+                                {alts.map((alt, idx) => (
+                                  <div
+                                    key={`${alt.manufacturer}-${alt.mpn}-${idx}`}
+                                    className="bg-white border border-indigo-200 rounded-lg px-3 py-2 flex items-center justify-between gap-2"
+                                  >
+                                    <div className="min-w-0">
+                                      <div className="flex items-center gap-1.5 flex-wrap">
+                                        <span className="font-semibold text-[#373A3D] truncate">
+                                          {alt.manufacturer || 'Unknown Mfr'}
+                                        </span>
+                                        {alt.status && (
+                                          <span
+                                            className={`px-1.5 py-0.2 rounded border text-[9px] font-bold ${getAltStatusBadge(alt)}`}
+                                          >
+                                            {alt.status}
+                                          </span>
+                                        )}
+                                      </div>
+                                      <div className="font-mono text-[11px] text-[#007377] truncate">
+                                        {alt.mpn || '—'}
+                                      </div>
+                                      {alt.customerPartNumber && (
+                                        <div className="text-[9px] text-[#53565A] font-mono">
+                                          Alt CPN: {alt.customerPartNumber}
+                                        </div>
+                                      )}
+                                      {alt.notes && (
+                                        <div
+                                          className="text-[9px] text-[#53565A] truncate"
+                                          title={alt.notes}
+                                        >
+                                          {alt.notes}
+                                        </div>
+                                      )}
+                                    </div>
+                                    <button
+                                      onClick={() => promoteAlternate(it.id, idx)}
+                                      className="cyient-btn-secondary text-[10px] py-1 px-2 shrink-0"
+                                    >
+                                      Use as Primary
+                                    </button>
+                                  </div>
+                                ))}
+                              </div>
+                            </td>
+                          </tr>
+                        )}
+                      </Fragment>
                     );
                   })}
                 </tbody>
@@ -847,9 +1239,14 @@ export function BomAnalyzerView({
             <div className="px-5 py-4 bg-[#373A3D] text-white flex items-center justify-between">
               <div>
                 <h3 className="font-bold text-sm">Apply Classified BOM to Quote</h3>
-                <p className="text-xs text-slate-300">Review changes before updating PCBA &amp; Mechanical counts.</p>
+                <p className="text-xs text-slate-300">
+                  Review changes before updating PCBA &amp; Mechanical counts.
+                </p>
               </div>
-              <button onClick={() => setShowApplyModal(false)} className="p-1 hover:bg-white/10 rounded cursor-pointer">
+              <button
+                onClick={() => setShowApplyModal(false)}
+                className="p-1 hover:bg-white/10 rounded cursor-pointer"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -863,15 +1260,65 @@ export function BomAnalyzerView({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#ECEEEF] font-mono">
-                  <tr><td className="py-1.5 font-sans">Total Unique Codes</td><td className="text-right">{quote.totalCodes}</td><td className="text-right font-bold text-[#007377]">{summary.activeCodes}</td></tr>
-                  <tr><td className="py-1.5 font-sans">SMT Codes</td><td className="text-right">{quote.smt.codes}</td><td className="text-right font-bold text-[#007377]">{summary.smdCodes}</td></tr>
-                  <tr><td className="py-1.5 font-sans">SMT Parts / Placements</td><td className="text-right">{quote.smt.parts}</td><td className="text-right font-bold text-[#007377]">{summary.smdParts}</td></tr>
-                  <tr><td className="py-1.5 font-sans">X-Ray Parts (BGA/QFN/LGA)</td><td className="text-right">{quote.smt.xrayParts}</td><td className="text-right font-bold text-[#007377]">{summary.xrayParts}</td></tr>
-                  <tr><td className="py-1.5 font-sans">Suggested SMT Complexity</td><td className="text-right">Level {quote.smt.complexity}</td><td className="text-right font-bold text-[#007377]">Level {summary.suggestedComplexity}</td></tr>
-                  <tr><td className="py-1.5 font-sans">TH Before-Wave Codes / Parts</td><td className="text-right">{quote.thruHole.bwCodes} / {quote.thruHole.bwComponents}</td><td className="text-right font-bold text-[#007377]">{summary.bwCodes} / {summary.bwParts}</td></tr>
-                  <tr><td className="py-1.5 font-sans">Selective Solder Parts / Pins</td><td className="text-right">{quote.waveSs.ssParts} / {quote.waveSs.ssPinsToSolder}</td><td className="text-right font-bold text-[#007377]">{summary.ssParts} / {summary.ssPins}</td></tr>
-                  <tr><td className="py-1.5 font-sans">After-Wave Install Parts</td><td className="text-right">{quote.aw.installParts}</td><td className="text-right font-bold text-[#007377]">{summary.awParts}</td></tr>
-                  <tr><td className="py-1.5 font-sans">Labels</td><td className="text-right">{quote.finalAssembly.labels}</td><td className="text-right font-bold text-[#007377]">{summary.labelPackParts > 0 ? summary.labelPackParts : quote.finalAssembly.labels}</td></tr>
+                  <tr>
+                    <td className="py-1.5 font-sans">Total Unique Codes</td>
+                    <td className="text-right">{quote.totalCodes}</td>
+                    <td className="text-right font-bold text-[#007377]">{summary.activeCodes}</td>
+                  </tr>
+                  <tr>
+                    <td className="py-1.5 font-sans">SMT Codes</td>
+                    <td className="text-right">{quote.smt.codes}</td>
+                    <td className="text-right font-bold text-[#007377]">{summary.smdCodes}</td>
+                  </tr>
+                  <tr>
+                    <td className="py-1.5 font-sans">SMT Parts / Placements</td>
+                    <td className="text-right">{quote.smt.parts}</td>
+                    <td className="text-right font-bold text-[#007377]">{summary.smdParts}</td>
+                  </tr>
+                  <tr>
+                    <td className="py-1.5 font-sans">X-Ray Parts (BGA/QFN/LGA)</td>
+                    <td className="text-right">{quote.smt.xrayParts}</td>
+                    <td className="text-right font-bold text-[#007377]">{summary.xrayParts}</td>
+                  </tr>
+                  <tr>
+                    <td className="py-1.5 font-sans">Suggested SMT Complexity</td>
+                    <td className="text-right">Level {quote.smt.complexity}</td>
+                    <td className="text-right font-bold text-[#007377]">
+                      Level {summary.suggestedComplexity}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="py-1.5 font-sans">TH Before-Wave Codes / Parts</td>
+                    <td className="text-right">
+                      {quote.thruHole.bwCodes} / {quote.thruHole.bwComponents}
+                    </td>
+                    <td className="text-right font-bold text-[#007377]">
+                      {summary.bwCodes} / {summary.bwParts}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="py-1.5 font-sans">Selective Solder Parts / Pins</td>
+                    <td className="text-right">
+                      {quote.waveSs.ssParts} / {quote.waveSs.ssPinsToSolder}
+                    </td>
+                    <td className="text-right font-bold text-[#007377]">
+                      {summary.ssParts} / {summary.ssPins}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="py-1.5 font-sans">After-Wave Install Parts</td>
+                    <td className="text-right">{quote.aw.installParts}</td>
+                    <td className="text-right font-bold text-[#007377]">{summary.awParts}</td>
+                  </tr>
+                  <tr>
+                    <td className="py-1.5 font-sans">Labels</td>
+                    <td className="text-right">{quote.finalAssembly.labels}</td>
+                    <td className="text-right font-bold text-[#007377]">
+                      {summary.labelPackParts > 0
+                        ? summary.labelPackParts
+                        : quote.finalAssembly.labels}
+                    </td>
+                  </tr>
                 </tbody>
               </table>
 
@@ -886,8 +1333,15 @@ export function BomAnalyzerView({
               </label>
             </div>
             <div className="px-5 py-3 bg-[#F8FAFB] border-t border-[#E2E5E9] flex justify-end gap-2">
-              <button onClick={() => setShowApplyModal(false)} className="cyient-btn-secondary text-xs">Cancel</button>
-              <button onClick={applyBomToQuote} className="cyient-btn-primary text-xs">Apply to Quote</button>
+              <button
+                onClick={() => setShowApplyModal(false)}
+                className="cyient-btn-secondary text-xs"
+              >
+                Cancel
+              </button>
+              <button onClick={applyBomToQuote} className="cyient-btn-primary text-xs">
+                Apply to Quote
+              </button>
             </div>
           </div>
         </div>

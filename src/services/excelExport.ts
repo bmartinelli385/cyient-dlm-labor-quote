@@ -199,23 +199,50 @@ export function exportQuoteToExcel(
   // Sheet 5: Classified BOM
   const bomRows: unknown[][] = [
     [
-      'Row', 'Level', 'Assembly Group', 'RefDes', 'MPN', 'Manufacturer',
-      'Description', 'Package', 'Qty', 'As Req', 'Category', 'TH Routing',
-      'Pins', 'X-Ray', 'Fine Pitch', 'Hand Solder SMT', 'Confidence', 'Source',
+      'FN', 'Level', 'Assembly Group', 'Customer P/N', 'Description', 'Qty',
+      'As Req', 'UOM', 'Ref Des', 'Manufacturer', 'MPN', 'Alternates',
+      'Merged Rows', 'Package', 'Category', 'TH Routing', 'Pins', 'X-Ray',
+      'Fine Pitch', 'Hand Solder SMT', 'Confidence', 'Source',
     ],
     ...quote.bomItems.map((b) => [
-      b.rowNumber, b.level, b.assemblyGroup, b.refDes, b.mpn, b.manufacturer,
-      b.description, b.packageFootprint, b.qtyPerAssembly, b.isAsRequired ? 'AR' : '',
-      b.category, b.thRouting ?? '', b.pinCount || '', b.xrayFlag ? 'Yes' : '',
-      b.finePitchFlag ? 'Yes' : '', b.handSolderSmtFlag ? 'Yes' : '',
-      b.confidence, b.source,
+      b.findNumber ?? '',
+      b.level,
+      b.assemblyGroup,
+      b.customerPartNumber ?? '',
+      b.description,
+      b.qtyPerAssembly,
+      b.isAsRequired ? 'AR' : '',
+      b.uom ?? '',
+      b.refDes,
+      b.manufacturer,
+      b.mpn,
+      (b.alternates ?? [])
+        .map((a) => {
+          const base = [a.manufacturer, a.mpn].filter(Boolean).join(' - ');
+          const extra = [a.customerPartNumber ? `CPN:${a.customerPartNumber}` : '', a.status ?? '']
+            .filter(Boolean)
+            .join(', ');
+          return extra ? `${base} (${extra})` : base;
+        })
+        .join('; '),
+      b.mergedRowCount ?? 1,
+      b.packageFootprint,
+      b.category,
+      b.thRouting ?? '',
+      b.pinCount || '',
+      b.xrayFlag ? 'Yes' : '',
+      b.finePitchFlag ? 'Yes' : '',
+      b.handSolderSmtFlag ? 'Yes' : '',
+      b.confidence,
+      b.source,
     ]),
   ];
   const wsBom = XLSX.utils.aoa_to_sheet(bomRows);
   wsBom['!cols'] = [
-    { wch: 6 }, { wch: 7 }, { wch: 16 }, { wch: 14 }, { wch: 20 }, { wch: 16 },
-    { wch: 36 }, { wch: 16 }, { wch: 8 }, { wch: 8 }, { wch: 12 }, { wch: 10 },
-    { wch: 6 }, { wch: 7 }, { wch: 10 }, { wch: 14 }, { wch: 11 }, { wch: 11 },
+    { wch: 8 }, { wch: 7 }, { wch: 16 }, { wch: 18 }, { wch: 36 }, { wch: 8 },
+    { wch: 8 }, { wch: 6 }, { wch: 28 }, { wch: 18 }, { wch: 22 }, { wch: 40 },
+    { wch: 11 }, { wch: 16 }, { wch: 12 }, { wch: 10 }, { wch: 6 }, { wch: 7 },
+    { wch: 10 }, { wch: 14 }, { wch: 11 }, { wch: 11 },
   ];
   XLSX.utils.book_append_sheet(wb, wsBom, 'Classified BOM');
 

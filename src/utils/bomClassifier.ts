@@ -10,25 +10,41 @@ import type {
   SuggestedMechanicalItem,
   ThRouting,
 } from '../types/quote';
+import type { RawBomItem } from './bomParser';
 
 export function normalizeMpn(mpn: string): string {
   return mpn.toUpperCase().replace(/[^A-Z0-9]/g, '');
 }
 
-const DNP_RX = /\b(DNP|DNI|DNL|NS|NF|NO\s*LOAD|NO\s*FIT|DO\s*NOT\s*(POP|PLACE|INSTALL|STUFF)|NOT\s*INSTALLED|OMIT|EMPTY|SPARE\s*ONLY|REF\s*ONLY)\b/i;
-const CHEMICAL_RX = /\b(LOCTITE|THREADLOCKER|ADHESIVE|EPOXY|RTV|SILICONE|GREASE|THERMAL\s*(PASTE|COMPOUND|GREASE)|POTTING|ENCAPSULANT|CONFORMAL\s*COAT|ACRYLIC|URETHANE|PRIMER|FLUX|SOLDER\s*(PASTE|WIRE|BAR)|PAINT|INK|SOLVENT|IPA|ALCOHOL|CLEANER|CYANOACRYLATE|SUPER\s*GLUE|STAKING|SYRINGE|419D|242\b|243\b|222\b|SIL-FREE)\b/i;
-const LABEL_PACK_RX = /\b(LABEL|BARCODE|STICKER|DECAL|TAG|NAMEPLATE|OVERLAY|BAG|TRAY|FOAM|CARTON|BOX\s*PACK|SHIPPING\s*BOX|ESD\s*BAG|DESICCANT|MANUAL|INSERT\s*CARD|QUICK\s*START|POLYBAG)\b/i;
-const PCB_RX = /\b(BARE\s*PCB|PRINTED\s*CIRCUIT\s*BOARD|BARE\s*BOARD|PWB|PCB\s*FAB|FAB[-_]|FR4\s*\d|GERBER|4-?LAYER\s*FR4|2-?LAYER\s*FR4|6-?LAYER\s*FR4)\b/i;
-const CABLE_RX = /\b(CABLE(\s*ASSY)?|WIRE\s*HARNESS|HARNESS|RIBBON\s*CABLE|COAX|HOOK-?UP\s*WIRE|24AWG|22AWG|20AWG|18AWG|16AWG|26AWG|28AWG|TWISTED\s*PAIR|JUMPER\s*WIRE|FLAT\s*FLEX|FFC\b|FPC\s*CABLE|SHRINK\s*TUBE|HEAT[- ]?SHRINK|SLEEVING|BRAID|SPIRAL\s*WRAP|LACING\s*CORD|TIE[- ]?WRAP|CABLE\s*TIE|ZIP\s*TIE)\b/i;
-const MECH_RX = /\b(ENCLOSURE|CHASSIS|HOUSING|COVER|LID|BRACKET|STANDOFF|SPACER|SCREW|BOLT|NUT\b|WASHER|RIVET|PEM\b|GASKET|O-?RING|HEATSINK|HEAT\s*SINK|FAN\b|DIN\s*RAIL|WIRE\s*DUCT|MOUNTING\s*PLATE|SUB-?PANEL|CLIP|CLAMP|KNOB|HANDLE|HINGE|LATCH|BUSHING|GROMMET|FOOT|FEET|BUMPER|SHIELD\s*CAN|LIGHT\s*PIPE|KEYPAD|BEZEL|FASTENER|INSERT\s*M\d|M[2-6]X\d)\b/i;
-const XRAY_RX = /\b(BGA|UFBGA|FBGA|LFBGA|TFBGA|VFBGA|CSP|WLCSP|QFN|VQFN|DFN|TDFN|UDFN|WSON|VSON|LGA|LCC|PLCC|BTC|SON-\d|WCSP)\b/i;
-const FINE_PITCH_RX = /\b(0201|01005|008004|0\.35\s*MM|0\.4\s*MM|0\.5\s*MM\s*PITCH|TQFP|LQFP|LQFP-\d|TSSOP|MSOP|SSOP|SC-?70|SOT-?363|SOT-?563|SOT-?886|XSON)\b/i;
-const SMD_PKG_RX = /\b(SMD|SMT|0201|0402|0603|0805|1206|1210|1812|2010|2512|01005|SOT-?\d+|SOD-?\d+|SOIC|SOP|SSOP|TSSOP|MSOP|TQFP|LQFP|QFP|QFN|DFN|BGA|LGA|CSP|SMA|SMB|SMC|DO-214|SC-?70|TO-252|TO-263|DPAK|D2PAK|MELF|TANT|CHIP|SURFACE\s*MOUNT)\b/i;
-const TH_PKG_RX = /\b(T\/?H|THRU[- ]?HOLE|THROUGH[- ]?HOLE|DIP-?\d*|PDIP|CDIP|SIP-?\d*|RADIAL|AXIAL|TO-92|TO-220|TO-247|TO-3|DO-41|DO-35|DO-201|DO-15|HEADER\s*VERT|HDR\s*\d+X\d+|TERM\s*BLOCK|TERMINAL\s*BLOCK|D-?SUB|DB-?9|DB-?15|DB-?25|RJ-?45|RJ-?11|BARREL\s*JACK|FUSE\s*HOLDER|RELAY|TRANSFORMER|TOROID|POTENTIOMETER|ROTARY\s*SW|TOGGLE\s*SW|DIP\s*SW|PUSHBUTTON\s*TH|POST\s*WAVE|HAND\s*SOLDER\s*TH|PIN\s*HEADER|BOX\s*HEADER|SOCKET\s*DIP)\b/i;
+const DNP_RX =
+  /\b(DNP|DNI|DNL|NS|NF|NO\s*LOAD|NO\s*FIT|DO\s*NOT\s*(POP|PLACE|INSTALL|STUFF)|NOT\s*INSTALLED|REF\s*PART\s*IS\s*NOT\s*INSTALLED|OMIT|EMPTY|SPARE\s*ONLY|REF\s*ONLY)\b/i;
+const DOC_PART_TYPE_RX =
+  /\b(DMR|Document|Drawing|Schematic|Artwork|Specification|Standard|Reference\s*List|Software|Tool|PC\s*Board\s*Assy)\b/i;
+const CHEMICAL_RX =
+  /\b(LOCTITE|THREADLOCKER|ADHESIVE|ADHE\b|EPOXY|RTV|SILICONE|GREASE|THERMAL\s*(PASTE|COMPOUND|GREASE)|POTTING|ENCAPSULANT|CONFORMAL\s*COAT|HUMISEAL|DOW\s*CORNING|DYMAX|KESTER|AIM\s*SOLDER|SN63|FLUX\s*CORE|ACRYLIC|URETHANE|PRIMER|FLUX|SOLDER\s*(PASTE|WIRE|BAR)|PAINT|INK|SOLVENT|IPA|ALCOHOL|CLEANER|SOLVENT|CYANOACRYLATE|SUPER\s*GLUE|STAKING|SYRINGE|419D|242\b|243\b|222\b|SIL-FREE)\b/i;
+const LABEL_PACK_RX =
+  /\b(LABEL|BARCODE|STICKER|DECAL|TAG|NAMEPLATE|OVERLAY|BAG|TRAY|FOAM|CARTON|BOX\s*PACK|SHIPPING\s*BOX|ESD\s*BAG|DESICCANT|MANUAL|INSERT\s*CARD|QUICK\s*START|POLYBAG)\b/i;
+const PCB_RX =
+  /\b(BARE\s*PCB|PRINTED\s*CIRCUIT\s*BOARD|PRINTED\s*WIRING\s*BOARD|BARE\s*BOARD|PWB\b|PCB\s*FAB|FAB[-_]|FR4\s*\d|GERBER|4-?LAYER\s*FR4|2-?LAYER\s*FR4|6-?LAYER\s*FR4)\b/i;
+const CABLE_RX =
+  /\b(CABLE(\s*ASSY)?|WIRE\s*HARNESS|WIRE\s*TEFLON|M16878|HARNESS|RIBBON\s*CABLE|COAX|HOOK-?UP\s*WIRE|24\s*AWG|22\s*AWG|20\s*AWG|18\s*AWG|16\s*AWG|26\s*AWG|28\s*AWG|TWISTED\s*PAIR|JUMPER\s*WIRE|FLAT\s*FLEX|FFC\b|FPC\s*CABLE|SHRINK\s*TUBE|HEAT[- ]?SHRINK|SLEEVING|BRAID|SPIRAL\s*WRAP|LACING\s*CORD|TIE[- ]?WRAP|CABLE\s*TIE|ZIP\s*TIE)\b/i;
+const MECH_FORCE_RX =
+  /\b(CONNECTOR\s*SPACER|BACKSHELL|SPACER|STANDOFF|SCREW|BOLT|NUT\b|WASHER|RIVET|PEM\b|GASKET|O-?RING|HEATSINK|HEAT\s*SINK|ENCLOSURE|CHASSIS|HOUSING|BRACKET|DIN\s*RAIL|WIRE\s*DUCT|MOUNTING\s*PLATE|SUB-?PANEL|FASTENER|INSERT\s*M\d|M[2-6]X\d)\b/i;
+const MECH_RX =
+  /\b(ENCLOSURE|CHASSIS|HOUSING|COVER|LID|BRACKET|STANDOFF|SPACER|SCREW|BOLT|NUT\b|WASHER|RIVET|PEM\b|GASKET|O-?RING|HEATSINK|HEAT\s*SINK|FAN\b|DIN\s*RAIL|WIRE\s*DUCT|MOUNTING\s*PLATE|SUB-?PANEL|CLIP|CLAMP|KNOB|HANDLE|HINGE|LATCH|BUSHING|GROMMET|FOOT|FEET|BUMPER|SHIELD\s*CAN|LIGHT\s*PIPE|KEYPAD|BEZEL|FASTENER|INSERT\s*M\d|M[2-6]X\d)\b/i;
+const XRAY_RX =
+  /\b(BGA|UFBGA|FBGA|LFBGA|TFBGA|VFBGA|CSP|WLCSP|QFN|VQFN|DFN|TDFN|UDFN|WSON|VSON|LGA|LCC|PLCC|BTC|SON-\d|WCSP)\b/i;
+const FINE_PITCH_RX =
+  /\b(0201|01005|008004|0\.35\s*MM|0\.4\s*MM|0\.5\s*MM\s*PITCH|TQFP|LQFP|LQFP-\d|TSSOP|MSOP|SSOP|SC-?70|SOT-?363|SOT-?563|SOT-?886|XSON)\b/i;
+const SMD_PKG_RX =
+  /\b(SMD|SMT|DROW\s*SMD|SURFACE\s*MOUNT|0201|0402|0603|0805|1206|1210|1812|2010|2512|2917|01005|SOT-?\d*|SOD-?\d*|SOIC|SOP|SSOP|TSSOP|MSOP|QSOP|TQFP|LQFP|QFP|QFN|DFN|BGA|LGA|CSP|SMA|SMB|SMC|SM[ABCD]J\d|DO-214|SC-?70|TO-252|TO-263|DPAK|D2PAK|MELF|TANT|CHIP)\b/i;
+const TH_PKG_RX =
+  /\b(T\/?H|THRU[- ]?HOLE|THROUGH[- ]?HOLE|PC\s*TAIL|D38999|CONN\s*CIRC|DIA\s*HOLE|COLOR\s*CODED\s*LOOP|DIP-?\d*|PDIP|CDIP|SIP-?\d*|RADIAL|AXIAL|TO-92|TO-220|TO-247|TO-3|DO-41|DO-35|DO-201|DO-15|SOCK\s*HDR|PLUG\s*HDR|HEADER\s*\d+|HDR\s*\d+X\d+|RIGHT\s*ANGLE.*HDR|TERM\s*BLOCK|TERMINAL\s*BLOCK|D-?SUB|DB-?9|DB-?15|DB-?25|RJ-?45|RJ-?11|BARREL\s*JACK|FUSE\s*HOLDER|RELAY|TRANSFORMER|TOROID|POTENTIOMETER|ROTARY\s*SW|TOGGLE\s*SW|DIP\s*SW|PUSHBUTTON\s*TH|POST\s*WAVE|HAND\s*SOLDER\s*TH|PIN\s*HEADER|BOX\s*HEADER|SOCKET\s*DIP)\b/i;
+const ELECTRONIC_PART_TYPE_RX =
+  /^(Resistor|Capacitor|Diode|Transistor|IC|Inductor|Oscillator|Indicator)$/i;
 
 export function extractPinCount(text: string): number {
   const upper = text.toUpperCase();
-  // 2x10, 2X20 etc
   const mat = upper.match(/\b(\d{1,2})\s*X\s*(\d{1,2})\b/);
   if (mat) {
     const a = parseInt(mat[1], 10);
@@ -37,7 +53,7 @@ export function extractPinCount(text: string): number {
       return a * b;
     }
   }
-  const pos = upper.match(/\b(\d{1,3})\s*(?:POS|PIN|WAY|CIRCUIT|CKT|PINS)\b/);
+  const pos = upper.match(/\b(\d{1,3})\s*(?:POSN?|PIN|WAY|CIRCUIT|CKT|PINS)\b/);
   if (pos) {
     const n = parseInt(pos[1], 10);
     if (n >= 1 && n <= 400) return n;
@@ -58,9 +74,9 @@ export function suggestMechanicalOperationId(
     if (/LOCTITE|THREADLOCKER|242|243|222/i.test(combinedText)) return 'chem-loctite';
     if (/THERMAL|TIM\s*PAD|BERGQUIST/i.test(combinedText)) return 'chem-thermal';
     if (/GREASE|LUBRICANT/i.test(combinedText)) return 'chem-grease';
-    if (/RTV|SILICONE|STAKING/i.test(combinedText)) return 'chem-rtv';
+    if (/RTV|SILICONE|DOW\s*CORNING|DYMAX|STAKING|ADHE/i.test(combinedText)) return 'chem-rtv';
     if (/POTTING|ENCAPSULANT/i.test(combinedText)) return 'chem-potting';
-    if (/PAINT|INK/i.test(combinedText)) return 'chem-paint';
+    if (/PAINT|INK|HUMISEAL|CONFORMAL/i.test(combinedText)) return 'chem-paint';
     return 'chem-rtv';
   }
   if (category === 'LabelPack') {
@@ -80,7 +96,7 @@ export function suggestMechanicalOperationId(
     return 'wire-csct';
   }
   if (category === 'Mechanical') {
-    if (/STANDOFF|SPACER|PEM/i.test(combinedText)) return 'hw-standoffs';
+    if (/STANDOFF|SPACER|PEM|BACKSHELL/i.test(combinedText)) return 'hw-standoffs';
     if (/RIVET/i.test(combinedText)) return 'hw-rivets';
     if (/DIN\s*RAIL/i.test(combinedText)) return 'rail-cut-rails';
     if (/WIRE\s*DUCT/i.test(combinedText)) return 'rail-cut-duct';
@@ -96,31 +112,34 @@ export function suggestMechanicalOperationId(
   return null;
 }
 
+function findCacheHit(
+  raw: RawBomItem,
+  partCache: Record<string, PartCacheEntry>
+): PartCacheEntry | undefined {
+  const normPrimary = normalizeMpn(raw.mpn);
+  if (normPrimary && partCache[normPrimary]) return partCache[normPrimary];
+  for (const alt of raw.alternates) {
+    const normAlt = normalizeMpn(alt.mpn);
+    if (normAlt && partCache[normAlt]) return partCache[normAlt];
+  }
+  return undefined;
+}
+
 export function classifyBomItem(
-  raw: Omit<
-    BomLineItem,
-    | 'category'
-    | 'thRouting'
-    | 'pinCount'
-    | 'xrayFlag'
-    | 'finePitchFlag'
-    | 'handSolderSmtFlag'
-    | 'milSpecPrepFlag'
-    | 'suggestedMechOpId'
-    | 'confidence'
-    | 'source'
-    | 'rememberMpn'
-  >,
+  raw: RawBomItem,
   partCache: Record<string, PartCacheEntry>
 ): BomLineItem {
-  const combined = `${raw.mpn} ${raw.manufacturer} ${raw.description} ${raw.packageFootprint} ${raw.dnpRaw}`;
-  const normMpn = normalizeMpn(raw.mpn);
-  const isDnp = DNP_RX.test(raw.dnpRaw) || /\b(DNP|DNI|DO\s*NOT\s*POPULATE)\b/i.test(raw.description);
+  const { isParentAssembly, ...baseItem } = raw;
+  const combined = `${raw.customerPartNumber} ${raw.mpn} ${raw.manufacturer} ${raw.partType} ${raw.description} ${raw.packageFootprint} ${raw.dnpRaw}`;
+  const isDnpText =
+    DNP_RX.test(raw.dnpRaw) ||
+    DNP_RX.test(raw.customerPartNumber) ||
+    /\b(DNP|DNI|DO\s*NOT\s*POPULATE|REF\s*PART\s*IS\s*NOT\s*INSTALLED)\b/i.test(raw.description);
 
-  // 1. DNP always takes precedence if explicitly marked in BOM
-  if (isDnp) {
+  // 1. DNP / Non-placed / Reference Docs / Parent Assemblies
+  if (isDnpText) {
     return {
-      ...raw,
+      ...baseItem,
       category: 'DNP',
       thRouting: null,
       pinCount: 0,
@@ -132,27 +151,71 @@ export function classifyBomItem(
       confidence: 'high',
       source: 'heuristic',
       rememberMpn: false,
+      apiNotes: 'Not installed / DNP',
+    };
+  }
+  if (
+    raw.uom.toUpperCase() === 'REF' ||
+    isParentAssembly ||
+    DOC_PART_TYPE_RX.test(raw.partType)
+  ) {
+    return {
+      ...baseItem,
+      category: 'DNP',
+      thRouting: null,
+      pinCount: 0,
+      xrayFlag: false,
+      finePitchFlag: false,
+      handSolderSmtFlag: false,
+      milSpecPrepFlag: false,
+      suggestedMechOpId: null,
+      confidence: 'high',
+      source: 'heuristic',
+      rememberMpn: false,
+      apiNotes: isParentAssembly
+        ? 'Parent assembly (excluded from part counts)'
+        : raw.uom.toUpperCase() === 'REF'
+          ? 'Reference item (UOM=REF)'
+          : `Non-placed type: ${raw.partType}`,
+    };
+  }
+  if (raw.qtyPerAssembly === 0 && !raw.isAsRequired) {
+    return {
+      ...baseItem,
+      category: 'DNP',
+      thRouting: null,
+      pinCount: 0,
+      xrayFlag: false,
+      finePitchFlag: false,
+      handSolderSmtFlag: false,
+      milSpecPrepFlag: false,
+      suggestedMechOpId: null,
+      confidence: 'medium',
+      source: 'heuristic',
+      rememberMpn: false,
+      apiNotes: /ALTERNATE/i.test(raw.dnpRaw) ? 'Alternate Ref (Qty 0)' : 'Zero quantity',
     };
   }
 
-  // 2. Local learned cache lookup
-  if (normMpn && partCache[normMpn]) {
-    const hit = partCache[normMpn];
+  // 2. Local learned cache lookup (primary MPN, then alternates)
+  const cacheHit = findCacheHit(raw, partCache);
+  if (cacheHit) {
     return {
-      ...raw,
-      category: hit.category,
-      thRouting: hit.thRouting,
-      pinCount: hit.pinCount || extractPinCount(combined),
-      xrayFlag: hit.xrayFlag,
-      finePitchFlag: hit.finePitchFlag,
+      ...baseItem,
+      category: cacheHit.category,
+      thRouting: cacheHit.thRouting,
+      pinCount: cacheHit.pinCount || extractPinCount(combined),
+      xrayFlag: cacheHit.xrayFlag,
+      finePitchFlag: cacheHit.finePitchFlag,
       handSolderSmtFlag: false,
       milSpecPrepFlag: /\bMIL[- ]/i.test(combined),
-      suggestedMechOpId: hit.suggestedMechOpId ?? suggestMechanicalOperationId(hit.category, combined),
+      suggestedMechOpId:
+        cacheHit.suggestedMechOpId ?? suggestMechanicalOperationId(cacheHit.category, combined),
       confidence: 'high',
       source: 'cache',
       rememberMpn: true,
-      datasheetUrl: hit.datasheetUrl,
-      productUrl: hit.productUrl,
+      datasheetUrl: cacheHit.datasheetUrl,
+      productUrl: cacheHit.productUrl,
     };
   }
 
@@ -165,13 +228,22 @@ export function classifyBomItem(
   let finePitchFlag = FINE_PITCH_RX.test(combined);
   const milSpecPrepFlag = /\b(MIL[- ]?(PRF|STD|SPEC|DTL)|JANTX|MS\d{4,})\b/i.test(combined);
 
+  const isExplicitSmt = /\b(SMT|SMD|DROW\s*SMD|SURFACE\s*MOUNT)\b/i.test(
+    `${raw.description} ${raw.packageFootprint}`
+  );
+  const isBarePcb =
+    PCB_RX.test(combined) ||
+    /^PCB\d*$/i.test(raw.refDes) ||
+    /^Fabrication$/i.test(raw.partType) ||
+    /^FAB-/i.test(raw.customerPartNumber);
+
   if (raw.isAsRequired || CHEMICAL_RX.test(combined)) {
     category = 'Chemical';
     confidence = raw.isAsRequired && !CHEMICAL_RX.test(combined) ? 'medium' : 'high';
     xrayFlag = false;
     finePitchFlag = false;
     pinCount = 0;
-  } else if (PCB_RX.test(combined) || /^PCB\d*$/i.test(raw.refDes)) {
+  } else if (isBarePcb) {
     category = 'PCB';
     confidence = 'high';
     xrayFlag = false;
@@ -183,33 +255,45 @@ export function classifyBomItem(
     xrayFlag = false;
     finePitchFlag = false;
     pinCount = 0;
-  } else if (CABLE_RX.test(combined) || (/^W\d+/i.test(raw.refDes) && !SMD_PKG_RX.test(combined))) {
+  } else if (
+    CABLE_RX.test(combined) ||
+    (/^W\d+/i.test(raw.refDes) && !SMD_PKG_RX.test(combined))
+  ) {
     category = 'Cable';
     confidence = 'high';
     xrayFlag = false;
     finePitchFlag = false;
     pinCount = 0;
   } else if (
-    (MECH_RX.test(combined) && !/\b(CONN|HEADER|HDR|TERM\s*BLOCK|TERMINAL\s*BLOCK)\b/i.test(combined)) ||
+    MECH_FORCE_RX.test(`${raw.description} ${raw.packageFootprint} ${raw.customerPartNumber}`) ||
+    (MECH_RX.test(combined) &&
+      !/\b(CONN|HEADER|HDR|TERM\s*BLOCK|TERMINAL\s*BLOCK)\b/i.test(combined)) ||
     /^(BOX|ENCL|HS|BRK|HW|SC|NUT|WAS)\d*/i.test(raw.refDes)
   ) {
-    // Watch out for "TEST POINT" or "STANDOFF"
     category = 'Mechanical';
     confidence = 'high';
     xrayFlag = false;
     finePitchFlag = false;
     pinCount = 0;
-  } else if (TH_PKG_RX.test(combined) && !/\b(SMD|SMT|SURFACE\s*MOUNT)\b/i.test(combined)) {
+  } else if (isExplicitSmt) {
+    category = 'SMD';
+    confidence = 'high';
+  } else if (TH_PKG_RX.test(combined)) {
     category = 'TH';
     confidence = 'high';
     xrayFlag = false;
     finePitchFlag = false;
     if (pinCount === 0) {
-      if (/\b(CAP|RES|DIODE|LED|AXIAL|RADIAL)\b/i.test(combined)) pinCount = 2;
+      if (/\b(TEST\s*POINT|COLOR\s*CODED\s*LOOP)\b/i.test(combined)) pinCount = 1;
+      else if (/\b(CAP|RES|DIODE|LED|AXIAL|RADIAL)\b/i.test(combined)) pinCount = 2;
       else if (/\b(TO-92|TO-220|TO-247|TRANS|MOSFET)\b/i.test(combined)) pinCount = 3;
       else pinCount = 4;
     }
-    if (/\b(POST\s*WAVE|AFTER\s*WAVE|HAND\s*SOLDER|TERM\s*BLOCK|TERMINAL\s*BLOCK|PUSHBUTTON|TOGGLE|SWITCH|BARREL)\b/i.test(combined)) {
+    if (
+      /\b(POST\s*WAVE|AFTER\s*WAVE|HAND\s*SOLDER|TERM\s*BLOCK|TERMINAL\s*BLOCK|PUSHBUTTON|TOGGLE|SWITCH|BARREL|D38999|PC\s*TAIL)\b/i.test(
+        combined
+      )
+    ) {
       thRouting = 'AW';
     } else if (/\b(SELECTIVE|SS)\b/i.test(combined)) {
       thRouting = 'SS';
@@ -219,6 +303,9 @@ export function classifyBomItem(
   } else if (SMD_PKG_RX.test(combined)) {
     category = 'SMD';
     confidence = 'high';
+  } else if (ELECTRONIC_PART_TYPE_RX.test(raw.partType)) {
+    category = 'SMD';
+    confidence = 'medium';
   } else if (/^(R|C|L|FB|D|CR|Q|U|Y|X|FL|VR|TVS|LED)\d/i.test(raw.refDes)) {
     category = 'SMD';
     confidence = 'medium';
@@ -236,7 +323,7 @@ export function classifyBomItem(
   }
 
   return {
-    ...raw,
+    ...baseItem,
     category,
     thRouting,
     pinCount,
@@ -282,7 +369,8 @@ export function mergeApiLookupResult(
   const cat = hit.category ?? item.category;
   const thRouting =
     cat === 'TH'
-      ? (item.thRouting ?? (/\b(TERMINAL\s*BLOCK|SWITCH|PUSHBUTTON)\b/i.test(combined) ? 'AW' : 'BW'))
+      ? (item.thRouting ??
+        (/\b(TERMINAL\s*BLOCK|SWITCH|PUSHBUTTON)\b/i.test(combined) ? 'AW' : 'BW'))
       : null;
 
   return {
@@ -408,7 +496,8 @@ export function summarizeBomForQuote(
       item.category === 'Cable' ||
       item.category === 'LabelPack'
     ) {
-      const opId = item.suggestedMechOpId ?? suggestMechanicalOperationId(item.category, item.description);
+      const opId =
+        item.suggestedMechOpId ?? suggestMechanicalOperationId(item.category, item.description);
       const op = opId ? opMap.get(opId) : undefined;
       const fallbackCat: MechanicalCategory =
         item.category === 'Chemical'
@@ -422,7 +511,7 @@ export function summarizeBomForQuote(
       suggestedMechanicalItems.push({
         bomItemId: item.id,
         assemblyGroup: item.assemblyGroup || 'Box / Enclosure',
-        mpn: item.mpn,
+        mpn: item.mpn || item.customerPartNumber,
         description: item.description,
         qty: item.isAsRequired ? 1 : Math.max(1, q),
         isAsRequired: item.isAsRequired,

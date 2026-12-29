@@ -321,14 +321,29 @@ export interface QuoteOverrides {
 export type ClassificationConfidence = 'high' | 'medium' | 'low';
 export type ClassificationSource = 'cache' | 'heuristic' | 'digikey' | 'mouser' | 'findchips' | 'manual';
 
+export interface BomAlternate {
+  manufacturer: string;
+  mpn: string;
+  customerPartNumber?: string;
+  status?: string;
+  notes?: string;
+}
+
 export interface BomLineItem {
   id: string;
   rowNumber: number;
   level: string;
   assemblyGroup: string;
+  findNumber: string;
+  customerPartNumber: string;
+  partType: string;
+  uom: string;
   refDes: string;
+  refDesList: string[];
   mpn: string;
   manufacturer: string;
+  alternates: BomAlternate[];
+  mergedRowCount: number;
   description: string;
   packageFootprint: string;
   rawQty: string;
