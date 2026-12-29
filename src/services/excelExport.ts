@@ -31,8 +31,9 @@ export function exportQuoteToExcel(
     ['QUANTITY TIER SUMMARY'],
     [
       'Tier',
-      'Quote Qty',
+      'Order Qty',
       'Kit Qty',
+      '# of Kits',
       'Panel Divisible?',
       'Std Labor Hrs/Unit',
       'Direct Std Cost/Unit ($)',
@@ -45,7 +46,8 @@ export function exportQuoteToExcel(
     ...calc.tiers.map((t) => [
       t.label,
       t.quoteQty,
-      t.kitQty,
+      t.effectiveKitQty,
+      Number(t.kitCount.toFixed(2)),
       t.panelDivisibleWarning ? 'WARNING' : 'OK',
       Number(t.stdLaborHrsPerUnit.toFixed(4)),
       Number(t.stdLaborCostPerUnit.toFixed(2)),
@@ -63,7 +65,7 @@ export function exportQuoteToExcel(
   ];
   const wsSummary = XLSX.utils.aoa_to_sheet(summaryRows);
   wsSummary['!cols'] = [
-    { wch: 24 }, { wch: 16 }, { wch: 14 }, { wch: 16 }, { wch: 16 },
+    { wch: 24 }, { wch: 16 }, { wch: 14 }, { wch: 12 }, { wch: 16 }, { wch: 16 },
     { wch: 20 }, { wch: 16 }, { wch: 18 }, { wch: 18 }, { wch: 20 }, { wch: 22 },
   ];
   XLSX.utils.book_append_sheet(wb, wsSummary, 'Quote Summary');

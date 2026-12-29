@@ -25,6 +25,7 @@ import type {
   ComplexityTables,
   IpcClass,
   IpcMatrixKey,
+  LearningCurveModel,
   MechanicalCategory,
   PartCacheEntry,
   ProcessStandards,
@@ -32,6 +33,7 @@ import type {
   TraceabilityLevel,
   TraceMatrixKey,
 } from '../types/quote';
+import { learningCurveFactor } from '../utils/quoteEngine';
 
 interface ProcessStandardsViewProps {
   standards: ProcessStandards;
@@ -346,9 +348,166 @@ export function ProcessStandardsView({
             </div>
           </div>
 
+          {/* Industry Learning Curve Model */}
+          <div className="cyient-card p-5 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <h3 className="font-bold text-sm text-[#373A3D]">Industry Learning Curve Model</h3>
+                <p className="text-xs text-[#53565A]">
+                  Controls how labor time improves with kit lot size. DeJong adds an incompressibility floor (M) so automated/machine-paced and irreducible manual work never drops unrealistically near zero.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  onSaveStandards({
+                    ...standards,
+                    learningCurve: structuredClone(DEFAULT_STANDARDS.learningCurve),
+                  });
+                  onNotify('Learning curve model reset to EMS standard (Wright-DeJong, 50% floor, plateau 1,000).');
+                }}
+                className="cyient-btn-secondary text-xs py-1"
+              >
+                <RotateCcw className="w-3.5 h-3.5" /> Reset LC Model
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div>
+                <label className="cyient-label">Learning Curve Formula</label>
+                <select
+                  className="cyient-input text-xs font-semibold"
+                  value={standards.learningCurve.model}
+                  onChange={(e) =>
+                    onSaveStandards({
+                      ...standards,
+                      learningCurve: {
+                        ...standards.learningCurve,
+                        model: e.target.value as LearningCurveModel,
+                      },
+                    })
+                  }
+                >
+                  <option value="wright-dejong">Wright + Floor (DeJong — EMS Standard)</option>
+                  <option value="wright">Classic Wright (Cumulative Avg)</option>
+                  <option value="crawford">Crawford Unit Curve (DoD / Aerospace)</option>
+                </select>
+              </div>
+              <div>
+                <label className="cyient-label">
+                  Incompressibility Floor M (%)
+                  {standards.learningCurve.model === 'wright' && (
+                    <span className="ml-1 font-normal text-slate-400">(N/A in Classic Wright)</span>
+                  )}
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={90}
+                  step={5}
+                  disabled={standards.learningCurve.model === 'wright'}
+                  className="cyient-input text-xs font-mono text-right"
+                  value={Number((standards.learningCurve.incompressibilityFactor * 100).toFixed(0))}
+                  onChange={(e) => {
+                    const raw = parseFloat(e.target.value);
+                    const clamped = Number.isFinite(raw) ? Math.min(Math.max(raw, 0), 90) / 100 : 0.5;
+                    onSaveStandards({
+                      ...standards,
+                      learningCurve: {
+                        ...standards.learningCurve,
+                        incompressibilityFactor: clamped,
+                      },
+                    });
+                  }}
+                />
+              </div>
+              <div>
+                <label className="cyient-label">Maturity Plateau Qty (0 = no cap)</label>
+                <input
+                  type="number"
+                  min={0}
+                  step={100}
+                  className="cyient-input text-xs font-mono text-right"
+                  value={standards.learningCurve.plateauQty}
+                  onChange={(e) => {
+                    const raw = parseInt(e.target.value, 10);
+                    onSaveStandards({
+                      ...standards,
+                      learningCurve: {
+                        ...standards.learningCurve,
+                        plateauQty: Number.isFinite(raw) && raw >= 0 ? raw : 0,
+                      },
+                    });
+                  }}
+                />
+              </div>
+            </div>
+
+            {/* Live Multiplier Preview */}
+            <div className="overflow-x-auto border border-[#E2E5E9] rounded-lg">
+              <table className="w-full text-[11px] border-collapse min-w-[640px]">
+                <thead>
+                  <tr className="bg-[#F8FAFB] border-b border-[#E2E5E9] text-[10px] font-bold uppercase text-[#53565A]">
+                    <th className="py-2 px-3 text-left">Slope / Dept Type (Kit Qty →)</th>
+                    {[1, 10, 25, 50, 100, 250, 500, 1000].map((qty) => (
+                      <th key={qty} className="py-2 px-2 text-right font-mono">
+                        {qty.toLocaleString()}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#ECEEEF] font-mono">
+                  {[
+                    { label: '85% (Manual / Box Build)', slope: 0.85 },
+                    { label: '90% (Handling / Wash / Pack)', slope: 0.9 },
+                    { label: '92% (Kitting / Setup / Coat)', slope: 0.92 },
+                  ].map((row) => (
+                    <tr key={row.slope}>
+                      <td className="py-1.5 px-3 font-sans font-semibold text-[#373A3D]">
+                        {row.label}
+                      </td>
+                      {[1, 10, 25, 50, 100, 250, 500, 1000].map((qty) => {
+                        const f = learningCurveFactor(row.slope, qty, standards.learningCurve);
+                        return (
+                          <td key={qty} className="py-1.5 px-2 text-right text-[#007377]">
+                            {(f * 100).toFixed(1)}%
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
           {/* 24 Departments Config */}
           <div className="cyient-card p-5 space-y-3 overflow-x-auto">
-            <h3 className="font-bold text-sm text-[#373A3D]">Department Rates &amp; Calculation Flags</h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="font-bold text-sm text-[#373A3D]">Department Rates &amp; Calculation Flags</h3>
+              <button
+                type="button"
+                onClick={() => {
+                  const defMap = new Map(DEFAULT_STANDARDS.departments.map((d) => [d.id, d]));
+                  onSaveStandards({
+                    ...standards,
+                    departments: standards.departments.map((d) => {
+                      const def = defMap.get(d.id);
+                      if (!def) return d;
+                      return {
+                        ...d,
+                        defaultLearningCurve: def.defaultLearningCurve,
+                        applyLearningCurve: def.applyLearningCurve,
+                      };
+                    }),
+                  });
+                  onNotify('Department learning curve slopes reset to industry EMS defaults.');
+                }}
+                className="cyient-btn-secondary text-xs py-1"
+              >
+                <RotateCcw className="w-3.5 h-3.5" /> Reset Dept LC Defaults
+              </button>
+            </div>
             <table className="w-full text-xs border-collapse min-w-[680px]">
               <thead>
                 <tr className="border-b border-[#E2E5E9] text-[10px] font-bold uppercase text-[#53565A] text-left">
@@ -808,18 +967,27 @@ export function ProcessStandardsView({
                     <input
                       type="number"
                       step={1}
+                      placeholder="Dept (85–92%)"
+                      title="Leave blank to use per-department industry slopes"
                       className="cyient-input text-xs font-mono text-right"
-                      value={Number((p.learningCurve * 100).toFixed(1))}
-                      onChange={(e) =>
+                      value={
+                        p.learningCurve === null ? '' : Number((p.learningCurve * 100).toFixed(1))
+                      }
+                      onChange={(e) => {
+                        const raw = e.target.value.trim();
+                        const nextLc =
+                          raw === ''
+                            ? null
+                            : Number.isFinite(parseFloat(raw))
+                              ? parseFloat(raw) / 100
+                              : null;
                         onSaveStandards({
                           ...standards,
                           difficultyPresets: standards.difficultyPresets.map((x) =>
-                            x.id === p.id
-                              ? { ...x, learningCurve: (parseFloat(e.target.value) || 99) / 100 }
-                              : x
+                            x.id === p.id ? { ...x, learningCurve: nextLc } : x
                           ),
-                        })
-                      }
+                        });
+                      }}
                     />
                   </div>
                   <div>

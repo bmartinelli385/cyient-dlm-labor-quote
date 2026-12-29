@@ -5,6 +5,7 @@ import type {
   DepartmentId,
   DimensionUnit,
   IpcClass,
+  LearningCurveConfig,
   MechanicalItemResult,
   MechanicalLevelResult,
   NreResult,
@@ -23,11 +24,53 @@ export function safeDiv(numerator: number, denominator: number): number {
   return numerator / denominator;
 }
 
-export function learningCurveFactor(lc: number, kitQty: number): number {
+export function learningCurveFactor(
+  lc: number,
+  kitQty: number,
+  config?: LearningCurveConfig
+): number {
   if (kitQty <= 1 || !Number.isFinite(lc) || lc <= 0) {
     return 1;
   }
-  return Math.pow(lc, Math.log(kitQty) / Math.LN2);
+  const effectiveLc = Math.min(Math.max(lc, 0.5), 1.2);
+  if (!config) {
+    return Math.pow(effectiveLc, Math.log(kitQty) / Math.LN2);
+  }
+
+  const n = config.plateauQty > 0 ? Math.min(kitQty, config.plateauQty) : kitQty;
+  if (n <= 1) {
+    return 1;
+  }
+  const b = Math.log(effectiveLc) / Math.LN2;
+  const m = Math.min(
+    Math.max(Number.isFinite(config.incompressibilityFactor) ? config.incompressibilityFactor : 0, 0),
+    0.9
+  );
+
+  if (config.model === 'wright') {
+    return Math.pow(n, b);
+  }
+
+  if (config.model === 'crawford') {
+    let crawfordAvg: number;
+    if (n <= 2000) {
+      const units = Math.round(n);
+      let sum = 0;
+      for (let i = 1; i <= units; i++) {
+        sum += Math.pow(i, b);
+      }
+      crawfordAvg = sum / units;
+    } else {
+      crawfordAvg =
+        Math.abs(b + 1) < 1e-9
+          ? Math.log(n) / n
+          : (Math.pow(n + 0.5, b + 1) - Math.pow(0.5, b + 1)) / (n * (b + 1));
+    }
+    return m + (1 - m) * crawfordAvg;
+  }
+
+  // Default: Wright-DeJong with incompressibility floor
+  return m + (1 - m) * Math.pow(n, b);
 }
 
 export function toMm(value: number, unit: DimensionUnit): number {
@@ -57,6 +100,7 @@ export function countActiveOverrides(quote: QuoteRecord, standards: ProcessStand
     if (ov.learningCurve !== undefined) count++;
     if (ov.timeMultiplier !== undefined && ov.timeMultiplier !== 1) count++;
   }
+  if (quote.overrides.globalLearningCurve !== null) count++;
   if (quote.overrides.mfgOhRate !== null && quote.overrides.mfgOhRate !== standards.rates.mfgOhRate) count++;
   if (quote.overrides.nreOhRate !== null && quote.overrides.nreOhRate !== standards.rates.nreOhRate) count++;
   if (quote.overrides.nreBlendedRate !== null && quote.overrides.nreBlendedRate !== standards.rates.nreBlendedRate) count++;
@@ -191,10 +235,15 @@ function computeTier(
   const testComp = standards.complexityTables.test[quote.test.complexity] ?? 1;
   const fpComp = standards.complexityTables.flyingProbe[quote.test.fpComplexity] ?? 1;
 
-  const panelDivisibleWarning =
-    !isControl && quoteQty > 0 && quote.panelQty > 1 && quoteQty % quote.panelQty !== 0;
+  const effectiveKit = kitQty > 0 ? kitQty : quoteQty > 0 ? quoteQty : 0;
+  const activeKit = effectiveKit;
+  const kitCount = quoteQty > 0 && effectiveKit > 0 ? quoteQty / effectiveKit : 0;
 
-  const activeKit = kitQty > 0 ? kitQty : 0;
+  const panelDivisibleWarning =
+    !isControl &&
+    quote.panelQty > 1 &&
+    ((quoteQty > 0 && quoteQty % quote.panelQty !== 0) ||
+      (effectiveKit > 0 && effectiveKit % quote.panelQty !== 0));
 
   const departments: TierDepartmentResult[] = standards.departments.map((dept) => {
     const deptOv = quote.overrides.departments[dept.id];
@@ -207,7 +256,10 @@ function computeTier(
         : 1;
     const timeMultOverridden = timeMult !== 1;
 
-    const lcFac = dept.applyLearningCurve && activeKit > 0 ? learningCurveFactor(lc, activeKit) : 1;
+    const lcFac =
+      dept.applyLearningCurve && activeKit > 0
+        ? learningCurveFactor(lc, activeKit, standards.learningCurve)
+        : 1;
     const ipcFac = dept.applyIpc ? (ipcRow[dept.ipcKey] ?? 1) : 1;
     const traceFac = dept.applyTraceability ? (traceRow[dept.traceKey] ?? 1) : 1;
 
@@ -476,6 +528,8 @@ function computeTier(
     isControl,
     quoteQty,
     kitQty,
+    effectiveKitQty: effectiveKit,
+    kitCount,
     panelDivisibleWarning,
     departments,
     stdLaborSecPerUnit,
@@ -608,7 +662,7 @@ export function calculateQuote(
   const tiers = quote.qtyTiers.map((t) =>
     computeTier(
       t.id,
-      `Qty ${t.quoteQty.toLocaleString()} (Kit ${t.kitQty.toLocaleString()})`,
+      `Order ${t.quoteQty.toLocaleString()} (Kit ${(t.kitQty > 0 ? t.kitQty : t.quoteQty).toLocaleString()})`,
       false,
       t.quoteQty,
       t.kitQty,
@@ -649,7 +703,7 @@ export function calculateQuote(
 export interface WhatIfScenarioSpec {
   label: string;
   presetId?: string;
-  learningCurve?: number;
+  learningCurve?: number | null;
   globalDifficultyFactor?: number;
   ipcClass?: IpcClass;
   traceabilityLevel?: TraceabilityLevel;

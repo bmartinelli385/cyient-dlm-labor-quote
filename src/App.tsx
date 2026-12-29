@@ -9,6 +9,7 @@ import {
   FolderKanban,
   HardDrive,
   History,
+  Plus,
   Printer,
   Save,
   Settings,
@@ -174,12 +175,23 @@ export function App() {
   };
 
   const handleNewQuote = () => {
-    const q = createBlankQuote(standards, quotes.length);
+    const prefix = standards.branding.quotePrefix;
+    const year = new Date().getFullYear();
+    const seqRx = new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}-${year}-(\\d+)$`);
+    let maxSeq = 0;
+    for (const existing of quotes) {
+      const m = existing.quoteNumber.match(seqRx);
+      if (m) {
+        const n = parseInt(m[1], 10);
+        if (Number.isFinite(n) && n > maxSeq) maxSeq = n;
+      }
+    }
+    const q = createBlankQuote(standards, Math.max(maxSeq, quotes.length));
     const next = [q, ...quotes];
     setQuotes(next);
     setActiveQuoteId(q.id);
     setActiveTab('builder');
-    setDirty(true);
+    setDirty(false);
     void dataService.saveQuotes(next);
     notify(`Created ${q.quoteNumber}.`);
   };
@@ -321,6 +333,13 @@ export function App() {
               {desktopInfo.available ? 'Portable Folder' : 'Browser Mode'}
             </span>
             <button
+              onClick={handleNewQuote}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-semibold cursor-pointer transition"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              New Quote
+            </button>
+            <button
               onClick={() => void handleSaveAll()}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#009CA6] hover:bg-[#007377] text-white text-xs font-semibold cursor-pointer transition"
             >
@@ -409,13 +428,14 @@ export function App() {
             calc={calc}
             standards={standards}
             onChange={updateActiveQuote}
+            onNewQuote={handleNewQuote}
             onJumpToMechanical={() => setActiveTab('mechanical')}
             onResetOverrides={() =>
               updateActiveQuote((q) => ({
                 ...q,
                 overrides: {
                   presetId: 'normal',
-                  globalLearningCurve: 0.99,
+                  globalLearningCurve: null,
                   globalDifficultyFactor: 1.0,
                   mfgOhRate: null,
                   nreOhRate: null,

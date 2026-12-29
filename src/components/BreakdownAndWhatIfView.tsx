@@ -28,7 +28,7 @@ export function BreakdownAndWhatIfView({
   const [editingDeptId, setEditingDeptId] = useState<DepartmentId | null>(null);
 
   const [scenarioA, setScenarioA] = useState<WhatIfScenarioSpec>({
-    label: 'Scenario A — Easy (90% LC)',
+    label: 'Scenario A — Mature Repeat (85% LC)',
     presetId: 'easy',
   });
   const [scenarioB, setScenarioB] = useState<WhatIfScenarioSpec>({
@@ -159,9 +159,9 @@ export function BreakdownAndWhatIfView({
                     <th className="py-2.5 px-2 text-right">Trace</th>
                     {allTiers.map((t) => (
                       <th key={t.id} className="py-2.5 px-3 text-right whitespace-nowrap">
-                        {t.isControl ? 'Control (1/1)' : `Qty ${t.quoteQty.toLocaleString()}`}
+                        {t.isControl ? 'Control (1/1)' : `Order ${t.quoteQty.toLocaleString()}`}
                         <div className="text-[9px] font-normal text-slate-300">
-                          {t.isControl ? 'sec / $' : `Kit ${t.kitQty.toLocaleString()}`}
+                          {t.isControl ? 'sec / $' : `Kit ${t.effectiveKitQty.toLocaleString()}`}
                         </div>
                       </th>
                     ))}
@@ -213,7 +213,7 @@ export function BreakdownAndWhatIfView({
                                     value={Number(((deptOv?.learningCurve ?? cd.learningCurve) * 100).toFixed(1))}
                                     onChange={(e) =>
                                       updateDeptOverride(cd.id, {
-                                        learningCurve: (parseFloat(e.target.value) || 99) / 100,
+                                        learningCurve: (parseFloat(e.target.value) || 92) / 100,
                                       })
                                     }
                                   />
@@ -247,7 +247,18 @@ export function BreakdownAndWhatIfView({
                           )}
                         </td>
                         <td className="py-2 px-2 text-right font-mono">${cd.hourlyRate}</td>
-                        <td className="py-2 px-2 text-right font-mono">{(cd.learningCurve * 100).toFixed(0)}%</td>
+                        <td className="py-2 px-2 text-right font-mono">
+                          {stdDept.applyLearningCurve ? (
+                            <span>{(cd.learningCurve * 100).toFixed(0)}%</span>
+                          ) : (
+                            <span
+                              className="text-[10px] text-slate-400 font-sans"
+                              title="Machine-paced — LC disabled in Standards"
+                            >
+                              Fixed
+                            </span>
+                          )}
+                        </td>
                         <td className="py-2 px-2 text-right font-mono">{cd.ipcFactor}x</td>
                         <td className="py-2 px-2 text-right font-mono">{cd.traceFactor}x</td>
                         {allTiers.map((t) => {

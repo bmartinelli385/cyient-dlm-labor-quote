@@ -29,6 +29,7 @@ interface QuoteBuilderViewProps {
   calc: QuoteCalculationResult;
   standards: ProcessStandards;
   onChange: (updater: (q: QuoteRecord) => QuoteRecord) => void;
+  onNewQuote: () => void;
   onJumpToMechanical: () => void;
   onResetOverrides: () => void;
 }
@@ -60,6 +61,7 @@ export function QuoteBuilderView({
   calc,
   standards,
   onChange,
+  onNewQuote,
   onJumpToMechanical,
   onResetOverrides,
 }: QuoteBuilderViewProps) {
@@ -83,6 +85,13 @@ export function QuoteBuilderView({
     }));
   };
 
+  const lcModelLabel =
+    standards.learningCurve.model === 'wright-dejong'
+      ? `Wright-DeJong · ${Math.round(standards.learningCurve.incompressibilityFactor * 100)}% floor`
+      : standards.learningCurve.model === 'crawford'
+        ? `Crawford · ${Math.round(standards.learningCurve.incompressibilityFactor * 100)}% floor`
+        : 'Classic Wright';
+
   const panelWarningCount = calc.tiers.filter((t) => t.panelDivisibleWarning).length;
 
   return (
@@ -90,13 +99,13 @@ export function QuoteBuilderView({
       {/* Sticky Quote Summary & Difficulty Preset Bar */}
       <div className="cyient-card p-4 sticky top-[68px] z-20 border-l-4 border-l-[#009CA6] space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
             <div className="flex items-center gap-1.5 text-xs font-bold text-[#373A3D]">
               <SlidersHorizontal className="w-4 h-4 text-[#009CA6]" />
               Difficulty Preset:
             </div>
             <select
-              className="cyient-input w-56 text-xs font-semibold"
+              className="cyient-input w-64 text-xs font-semibold"
               value={quote.overrides.presetId ?? 'custom'}
               onChange={(e) => {
                 if (e.target.value !== 'custom') applyPreset(e.target.value);
@@ -117,15 +126,30 @@ export function QuoteBuilderView({
                 min={50}
                 max={120}
                 step={1}
+                placeholder="Dept"
+                title="Leave blank to use per-department industry slopes (85–92%)"
                 className={`cyient-input w-18 text-xs font-mono text-right ${
-                  quote.overrides.globalLearningCurve !== null &&
-                  quote.overrides.globalLearningCurve !== 0.99
-                    ? 'override-ring'
-                    : ''
+                  quote.overrides.globalLearningCurve !== null ? 'override-ring' : ''
                 }`}
-                value={Number(((quote.overrides.globalLearningCurve ?? 0.99) * 100).toFixed(1))}
+                value={
+                  quote.overrides.globalLearningCurve === null
+                    ? ''
+                    : Number((quote.overrides.globalLearningCurve * 100).toFixed(1))
+                }
                 onChange={(e) => {
-                  const pct = parseFloat(e.target.value);
+                  const raw = e.target.value.trim();
+                  if (raw === '') {
+                    onChange((q) => ({
+                      ...q,
+                      overrides: {
+                        ...q.overrides,
+                        presetId: null,
+                        globalLearningCurve: null,
+                      },
+                    }));
+                    return;
+                  }
+                  const pct = parseFloat(raw);
                   onChange((q) => ({
                     ...q,
                     overrides: {
@@ -136,6 +160,34 @@ export function QuoteBuilderView({
                   }));
                 }}
               />
+              {quote.overrides.globalLearningCurve === null ? (
+                <span className="text-[10px] font-semibold text-[#007377] bg-[#E6F5F6] border border-[#99E0E5] px-1.5 py-0.5 rounded-full whitespace-nowrap">
+                  Dept 85–92%
+                </span>
+              ) : (
+                <button
+                  onClick={() =>
+                    onChange((q) => ({
+                      ...q,
+                      overrides: {
+                        ...q.overrides,
+                        presetId: null,
+                        globalLearningCurve: null,
+                      },
+                    }))
+                  }
+                  className="text-[10px] font-bold text-[#007377] hover:underline whitespace-nowrap cursor-pointer"
+                  title="Clear global override and use per-department industry slopes"
+                >
+                  Use Dept
+                </button>
+              )}
+              <span
+                className="hidden xl:inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-medium bg-slate-100 text-[#53565A] border border-[#E2E5E9] whitespace-nowrap"
+                title="Active learning curve formula (change in Standards & Settings → Departments & Matrices)"
+              >
+                {lcModelLabel}
+              </span>
             </div>
 
             <div className="flex items-center gap-1.5">
@@ -183,12 +235,15 @@ export function QuoteBuilderView({
                 <RotateCcw className="w-3.5 h-3.5" /> Reset Overrides
               </button>
             )}
+            <button onClick={onNewQuote} className="cyient-btn-primary text-xs py-1.5 px-3">
+              <Plus className="w-3.5 h-3.5" /> New Quote
+            </button>
           </div>
         </div>
 
         {/* Qty Tier KPI Strip */}
         <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-2.5 pt-2 border-t border-[#ECEEEF]">
-          {calc.tiers.slice(0, 5).map((t) => (
+          {calc.tiers.map((t) => (
             <div
               key={t.id}
               className={`rounded-lg px-3 py-2 border ${
@@ -197,9 +252,11 @@ export function QuoteBuilderView({
                   : 'bg-[#F8FAFB] border-[#E2E5E9]'
               }`}
             >
-              <div className="flex items-center justify-between text-[10px] font-bold uppercase text-[#53565A]">
-                <span>Qty {t.quoteQty.toLocaleString()}</span>
-                <span className="font-mono">Kit {t.kitQty.toLocaleString()}</span>
+              <div className="flex items-center justify-between text-[10px] font-bold uppercase text-[#53565A] gap-1">
+                <span>Order {t.quoteQty.toLocaleString()}</span>
+                <span className="font-mono whitespace-nowrap">
+                  Kit {t.effectiveKitQty.toLocaleString()}
+                </span>
               </div>
               <div className="mt-0.5 font-mono text-sm font-bold text-[#007377]">
                 {fmtCurrency(t.totalBurdenedLaborPerUnit)}
@@ -207,6 +264,11 @@ export function QuoteBuilderView({
               </div>
               <div className="text-[10px] font-mono text-[#53565A]">
                 {fmtNumber(t.stdLaborHrsPerUnit + t.testProgHrsPerUnit, 3)} hrs • {fmtCurrency(t.burdenedOrderTotal, 0)}
+                {t.kitCount > 0 && (
+                  <span className="ml-1 text-[#007377]">
+                    ({Number.isInteger(t.kitCount) ? t.kitCount : t.kitCount.toFixed(1)} {t.kitCount === 1 ? 'kit' : 'kits'})
+                  </span>
+                )}
               </div>
             </div>
           ))}
@@ -460,44 +522,75 @@ export function QuoteBuilderView({
           </div>
         </div>
 
-        {/* Quantity Tiers */}
+        {/* Order & Kit Quantities */}
         <div className="cyient-card p-5 space-y-3">
           <div className="flex items-center justify-between border-b border-[#ECEEEF] pb-2">
-            <h3 className="font-bold text-sm text-[#373A3D]">Quote &amp; Kit Quantities (max 8)</h3>
+            <h3 className="font-bold text-sm text-[#373A3D]">Order &amp; Kit Quantities (max 8)</h3>
             <button
               disabled={quote.qtyTiers.length >= 8}
               onClick={() =>
-                onChange((q) => ({
-                  ...q,
-                  qtyTiers: [...q.qtyTiers, { id: makeId('tier'), quoteQty: 1000, kitQty: 500 }],
-                }))
+                onChange((q) => {
+                  const last = q.qtyTiers[q.qtyTiers.length - 1];
+                  const nextOrder = last && last.quoteQty > 0 ? last.quoteQty * 2 : 1000;
+                  const nextKit =
+                    last && last.kitQty > 0 ? Math.min(last.kitQty, nextOrder) : nextOrder;
+                  return {
+                    ...q,
+                    qtyTiers: [
+                      ...q.qtyTiers,
+                      { id: makeId('tier'), quoteQty: nextOrder, kitQty: nextKit },
+                    ],
+                  };
+                })
               }
               className="cyient-btn-secondary text-[11px] py-1 px-2 disabled:opacity-40"
             >
               <Plus className="w-3 h-3" /> Add Tier
             </button>
           </div>
-          <div className="space-y-2 max-h-64 overflow-y-auto matrix-scroll pr-1">
+
+          <div className="grid grid-cols-12 gap-1.5 px-1.5 text-[10px] font-bold uppercase text-[#53565A]">
+            <span className="col-span-1">Tier</span>
+            <span className="col-span-4 text-right">Order Qty</span>
+            <span className="col-span-3 text-right">Kit Qty</span>
+            <span className="col-span-2 text-center">Kits</span>
+            <span className="col-span-2 text-right">Actions</span>
+          </div>
+
+          <div className="space-y-2 max-h-60 overflow-y-auto matrix-scroll pr-1">
             {quote.qtyTiers.map((tier, idx) => {
               const tierCalc = calc.tiers[idx];
-              const warn = tierCalc?.panelDivisibleWarning;
+              const panelWarn = tierCalc?.panelDivisibleWarning;
+              const kitExceedsOrder = tier.kitQty > tier.quoteQty && tier.quoteQty > 0;
+              const kitsLabel =
+                tierCalc && tierCalc.kitCount > 0
+                  ? Number.isInteger(tierCalc.kitCount)
+                    ? `${tierCalc.kitCount}`
+                    : tierCalc.kitCount.toFixed(1)
+                  : '—';
               return (
                 <div
                   key={tier.id}
-                  className={`grid grid-cols-12 gap-2 items-center p-1.5 rounded-lg border ${
-                    warn ? 'bg-rose-50 border-rose-300' : 'border-transparent'
+                  className={`grid grid-cols-12 gap-1.5 items-center p-1.5 rounded-lg border ${
+                    panelWarn
+                      ? 'bg-rose-50 border-rose-300'
+                      : kitExceedsOrder
+                        ? 'bg-amber-50 border-amber-300'
+                        : 'border-transparent hover:bg-[#F8FAFB]'
                   }`}
                 >
-                  <span className="col-span-2 text-[11px] font-bold text-[#53565A]">T{idx + 1}</span>
+                  <span className="col-span-1 text-[11px] font-bold text-[#53565A]">T{idx + 1}</span>
                   <div className="col-span-4">
                     <input
                       type="number"
                       min={0}
-                      placeholder="Quote Qty"
-                      className={`cyient-input text-xs font-mono text-right ${warn ? 'border-rose-400' : ''}`}
-                      value={tier.quoteQty}
+                      placeholder="0"
+                      aria-label={`Tier ${idx + 1} Order Qty`}
+                      className={`cyient-input text-xs font-mono text-right py-1 px-2 ${panelWarn ? 'border-rose-400' : ''}`}
+                      value={tier.quoteQty === 0 ? '' : tier.quoteQty}
+                      onFocus={(e) => e.currentTarget.select()}
                       onChange={(e) => {
-                        const v = numVal(e.target.value);
+                        const v = e.target.value.trim() === '' ? 0 : numVal(e.target.value);
                         onChange((q) => ({
                           ...q,
                           qtyTiers: q.qtyTiers.map((t) =>
@@ -507,15 +600,20 @@ export function QuoteBuilderView({
                       }}
                     />
                   </div>
-                  <div className="col-span-4">
+                  <div className="col-span-3">
                     <input
                       type="number"
                       min={0}
-                      placeholder="Kit Qty"
-                      className="cyient-input text-xs font-mono text-right"
-                      value={tier.kitQty}
+                      placeholder={tier.quoteQty > 0 ? String(tier.quoteQty) : '0'}
+                      aria-label={`Tier ${idx + 1} Kit Qty`}
+                      title="Build lot size per release (leave blank to treat full order as 1 kit)"
+                      className={`cyient-input text-xs font-mono text-right py-1 px-2 ${
+                        kitExceedsOrder ? 'border-amber-400' : ''
+                      }`}
+                      value={tier.kitQty === 0 ? '' : tier.kitQty}
+                      onFocus={(e) => e.currentTarget.select()}
                       onChange={(e) => {
-                        const v = numVal(e.target.value);
+                        const v = e.target.value.trim() === '' ? 0 : numVal(e.target.value);
                         onChange((q) => ({
                           ...q,
                           qtyTiers: q.qtyTiers.map((t) =>
@@ -525,21 +623,47 @@ export function QuoteBuilderView({
                       }}
                     />
                   </div>
-                  <div className="col-span-2 flex items-center justify-end gap-1">
-                    {warn && (
-                      <span title={`Not divisible by panel qty (${quote.panelQty})`}>
-                        <AlertTriangle className="w-3.5 h-3.5 text-rose-600" />
+                  <div className="col-span-2 text-center">
+                    <span className="inline-block px-1.5 py-0.5 rounded bg-[#E6F5F6] text-[#007377] font-mono text-[10px] font-bold">
+                      {kitsLabel}
+                    </span>
+                  </div>
+                  <div className="col-span-2 flex items-center justify-end gap-0.5">
+                    {panelWarn && (
+                      <span title={`Order or Kit Qty not divisible by panel (${quote.panelQty}-up)`}>
+                        <AlertTriangle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                      </span>
+                    )}
+                    {!panelWarn && kitExceedsOrder && (
+                      <span title="Kit Qty exceeds Order Qty">
+                        <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
                       </span>
                     )}
                     <button
+                      type="button"
+                      title="Set Kit Qty equal to Order Qty (1 full-order kit)"
+                      onClick={() =>
+                        onChange((q) => ({
+                          ...q,
+                          qtyTiers: q.qtyTiers.map((t) =>
+                            t.id === tier.id ? { ...t, kitQty: t.quoteQty } : t
+                          ),
+                        }))
+                      }
+                      className="px-1 py-0.5 text-[9px] font-bold text-[#007377] hover:bg-[#E6F5F6] rounded cursor-pointer"
+                    >
+                      =O
+                    </button>
+                    <button
                       disabled={quote.qtyTiers.length <= 1}
+                      title="Remove tier"
                       onClick={() =>
                         onChange((q) => ({
                           ...q,
                           qtyTiers: q.qtyTiers.filter((t) => t.id !== tier.id),
                         }))
                       }
-                      className="p-1 text-rose-600 hover:bg-rose-50 rounded disabled:opacity-30 cursor-pointer"
+                      className="p-0.5 text-rose-600 hover:bg-rose-50 rounded disabled:opacity-30 cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -548,8 +672,8 @@ export function QuoteBuilderView({
               );
             })}
           </div>
-          <p className="text-[11px] text-[#53565A]">
-            Columns: Tier • Quote Qty • Kit Qty. Red highlight = Quote Qty is not evenly divisible by panel qty ({quote.panelQty}-up).
+          <p className="text-[11px] text-[#53565A] leading-snug">
+            <strong>Order Qty</strong> = total PO volume. <strong>Kit Qty</strong> = build lot size per release (blank = 1 full-order kit; amortizes setup &amp; drives learning curve). Click <strong>=O</strong> to set Kit = Order.
           </p>
         </div>
       </div>

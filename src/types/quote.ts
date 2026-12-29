@@ -208,11 +208,19 @@ export interface NreMechDocTier {
   notes?: string;
 }
 
+export type LearningCurveModel = 'wright-dejong' | 'wright' | 'crawford';
+
+export interface LearningCurveConfig {
+  model: LearningCurveModel;
+  incompressibilityFactor: number; // DeJong M in [0, 0.9], default 0.50
+  plateauQty: number; // 0 = no cap, default 1000
+}
+
 export interface DifficultyPreset {
   id: string;
   name: string;
   description: string;
-  learningCurve: number;
+  learningCurve: number | null;
   globalDifficultyFactor: number;
   defaultIpcClass?: IpcClass;
   defaultComplexity?: ComplexityLevel;
@@ -264,6 +272,7 @@ export interface ProcessStandards {
   ipcMatrix: Record<IpcClass, IpcRow>;
   traceabilityMatrix: Record<TraceabilityLevel, TraceRow>;
   rates: RateStandards;
+  learningCurve: LearningCurveConfig;
   mechanicalCatalog: MechanicalOperation[];
   nrePcbDocTemplates: NrePcbDocTemplate[];
   nreMechDocTiers: NreMechDocTier[];
@@ -597,6 +606,8 @@ export interface QtyTierResult {
   isControl: boolean;
   quoteQty: number;
   kitQty: number;
+  effectiveKitQty: number;
+  kitCount: number;
   panelDivisibleWarning: boolean;
   departments: TierDepartmentResult[];
   stdLaborSecPerUnit: number;

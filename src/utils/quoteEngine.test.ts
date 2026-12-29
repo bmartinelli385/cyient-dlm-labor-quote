@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { createBlankQuote, DEFAULT_STANDARDS } from '../data/defaultStandards';
 import { SAMPLE_QUOTES } from '../data/sampleQuotes';
+import { mergeStandards } from '../services/dataService';
+import type { ProcessStandards } from '../types/quote';
 import {
   buildWhatIfScenario,
   calculateQuote,
@@ -191,5 +193,107 @@ describe('quoteEngine', () => {
     expect(ipc3.tiers[0].totalBurdenedLaborPerUnit).toBeGreaterThan(
       ipc2.tiers[0].totalBurdenedLaborPerUnit
     );
+  });
+
+  it('supports Wright-DeJong floor, Crawford unit curve, and plateauQty cap', () => {
+    const dejong = { model: 'wright-dejong' as const, incompressibilityFactor: 0.5, plateauQty: 1000 };
+    const wright = { model: 'wright' as const, incompressibilityFactor: 0, plateauQty: 0 };
+    const crawford = { model: 'crawford' as const, incompressibilityFactor: 0.5, plateauQty: 1000 };
+
+    const dj1 = learningCurveFactor(0.85, 1, dejong);
+    const dj100 = learningCurveFactor(0.85, 100, dejong);
+    const dj1000 = learningCurveFactor(0.85, 1000, dejong);
+    const dj5000 = learningCurveFactor(0.85, 5000, dejong);
+    const wr100 = learningCurveFactor(0.85, 100, wright);
+    const cr100 = learningCurveFactor(0.85, 100, crawford);
+
+    expect(dj1).toBe(1);
+    expect(dj100).toBeLessThan(dj1);
+    expect(dj100).toBeGreaterThan(0.5);
+    expect(dj100).toBeGreaterThan(wr100);
+    expect(dj1000).toBeGreaterThan(0.5);
+    expect(dj5000).toBeCloseTo(dj1000, 10); // plateau cap at 1000
+    expect(cr100).toBeGreaterThan(wr100); // Crawford cum avg w/ floor is more conservative than pure Wright
+  });
+
+  it('applies per-department industry slopes when globalLearningCurve is null', () => {
+    const q = createBlankQuote(DEFAULT_STANDARDS, 0);
+    q.overrides.globalLearningCurve = null;
+    q.smt.machineBuild = true;
+    q.smt.parts = 100;
+    q.qtyTiers = [
+      { id: 't1', quoteQty: 1, kitQty: 1 },
+      { id: 't2', quoteQty: 100, kitQty: 100 },
+    ];
+
+    const res = calculateQuote(q, DEFAULT_STANDARDS);
+    expect(getDepartmentById(res.tiers[1], 'mech')!.learningCurve).toBe(0.85);
+    expect(getDepartmentById(res.tiers[1], 'stockroom')!.learningCurve).toBe(0.92);
+    // SMT placement is machine-paced (applyLearningCurve = false), so secPerUnit stays flat
+    expect(getDepartmentById(res.tiers[1], 'smt')!.secPerUnit).toBeCloseTo(
+      getDepartmentById(res.tiers[0], 'smt')!.secPerUnit,
+      6
+    );
+  });
+
+  it('falls back effectiveKitQty to Order Qty when kitQty is 0 and warns on panel divisibility for both', () => {
+    const q = createBlankQuote(DEFAULT_STANDARDS, 0);
+    q.panelQty = 4;
+    q.smt.machineBuild = true;
+    q.smt.parts = 200;
+    q.qtyTiers = [
+      { id: 't1', quoteQty: 400, kitQty: 0 }, // blank kit -> effective 400 (1 kit), divisible by 4
+      { id: 't2', quoteQty: 400, kitQty: 102 }, // order divisible by 4, kit NOT divisible by 4 -> warning
+    ];
+
+    const res = calculateQuote(q, DEFAULT_STANDARDS);
+    expect(res.tiers[0].effectiveKitQty).toBe(400);
+    expect(res.tiers[0].kitCount).toBe(1);
+    expect(res.tiers[0].totalBurdenedLaborPerUnit).toBeGreaterThan(0);
+    expect(res.tiers[0].panelDivisibleWarning).toBe(false);
+    expect(res.tiers[1].panelDivisibleWarning).toBe(true);
+  });
+
+  it('migrates legacy 3.8.4-web-1 99% departments to industry slopes while preserving custom rates', () => {
+    const legacy = {
+      version: '3.8.4-web-1',
+      departments: DEFAULT_STANDARDS.departments.map((d) => ({
+        ...d,
+        hourlyRate: d.id === 'mech' ? 95 : d.hourlyRate,
+        defaultLearningCurve: 0.99,
+      })),
+      difficultyPresets: [
+        {
+          id: 'normal',
+          name: 'Normal (99% LC)',
+          description: 'Old preset',
+          learningCurve: 0.99,
+          globalDifficultyFactor: 1.0,
+          builtIn: true,
+        },
+        {
+          id: 'custom_shop',
+          name: 'My Custom Preset',
+          description: 'Keep me',
+          learningCurve: 0.87,
+          globalDifficultyFactor: 1.08,
+          builtIn: false,
+        },
+      ],
+    } as unknown as Partial<ProcessStandards>;
+
+    const migrated = mergeStandards(legacy);
+    expect(migrated.version).toBe('3.8.4-web-2');
+    expect(migrated.learningCurve.model).toBe('wright-dejong');
+    expect(migrated.learningCurve.incompressibilityFactor).toBe(0.5);
+    expect(migrated.learningCurve.plateauQty).toBe(1000);
+    const mech = migrated.departments.find((d) => d.id === 'mech')!;
+    expect(mech.hourlyRate).toBe(95); // custom rate preserved
+    expect(mech.defaultLearningCurve).toBe(0.85); // slope migrated
+    const stock = migrated.departments.find((d) => d.id === 'stockroom')!;
+    expect(stock.defaultLearningCurve).toBe(0.92);
+    expect(migrated.departments.find((d) => d.id === 'conformalCoating')!.applyLearningCurve).toBe(true);
+    expect(migrated.difficultyPresets.some((p) => p.id === 'custom_shop')).toBe(true);
+    expect(migrated.difficultyPresets.some((p) => p.id === 'legacy-384')).toBe(true);
   });
 });

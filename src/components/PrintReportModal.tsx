@@ -108,7 +108,7 @@ export function PrintReportModal({
               <thead>
                 <tr className="bg-[#373A3D] text-white">
                   <th className="py-2 px-3 text-left">Quantity Tier</th>
-                  <th className="py-2 px-3 text-right">Quote Qty</th>
+                  <th className="py-2 px-3 text-right">Order Qty</th>
                   <th className="py-2 px-3 text-right">Kit Qty</th>
                   {mode === 'internal' && (
                     <>
@@ -127,7 +127,7 @@ export function PrintReportModal({
                   <tr key={t.id}>
                     <td className="py-2 px-3 font-medium">{t.label}</td>
                     <td className="py-2 px-3 text-right font-mono">{t.quoteQty.toLocaleString()}</td>
-                    <td className="py-2 px-3 text-right font-mono">{t.kitQty.toLocaleString()}</td>
+                    <td className="py-2 px-3 text-right font-mono">{t.effectiveKitQty.toLocaleString()}</td>
                     {mode === 'internal' && (
                       <>
                         <td className="py-2 px-3 text-right font-mono">{fmtNumber(t.stdLaborHrsPerUnit, 3)}</td>

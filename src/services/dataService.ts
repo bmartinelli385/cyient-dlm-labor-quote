@@ -150,18 +150,51 @@ const LS_KEYS = {
 
 let serverAvailable = false;
 
-function mergeStandards(raw: Partial<ProcessStandards> | null | undefined): ProcessStandards {
+export function mergeStandards(raw: Partial<ProcessStandards> | null | undefined): ProcessStandards {
   if (!raw || typeof raw !== 'object') {
     return structuredClone(DEFAULT_STANDARDS);
   }
+  const isLegacyLc = !raw.learningCurve || raw.version === '3.8.4-web-1';
+  const defaultDeptMap = new Map(DEFAULT_STANDARDS.departments.map((d) => [d.id, d]));
+
+  let departments =
+    Array.isArray(raw.departments) && raw.departments.length === DEFAULT_STANDARDS.departments.length
+      ? raw.departments
+      : structuredClone(DEFAULT_STANDARDS.departments);
+
+  if (
+    isLegacyLc &&
+    Array.isArray(raw.departments) &&
+    raw.departments.length === DEFAULT_STANDARDS.departments.length &&
+    raw.departments.every((d) => d.defaultLearningCurve === 0.99)
+  ) {
+    departments = raw.departments.map((d) => {
+      const def = defaultDeptMap.get(d.id);
+      if (!def) return d;
+      return {
+        ...d,
+        defaultLearningCurve: def.defaultLearningCurve,
+        applyLearningCurve:
+          d.id === 'conformalCoating' ? def.applyLearningCurve : d.applyLearningCurve,
+      };
+    });
+  }
+
+  let difficultyPresets =
+    Array.isArray(raw.difficultyPresets) && raw.difficultyPresets.length > 0
+      ? raw.difficultyPresets
+      : structuredClone(DEFAULT_STANDARDS.difficultyPresets);
+
+  if (isLegacyLc && Array.isArray(raw.difficultyPresets) && raw.difficultyPresets.length > 0) {
+    const customPresets = raw.difficultyPresets.filter((p) => !p.builtIn);
+    difficultyPresets = [...structuredClone(DEFAULT_STANDARDS.difficultyPresets), ...customPresets];
+  }
+
   return {
-    version: raw.version ?? DEFAULT_STANDARDS.version,
+    version: isLegacyLc ? DEFAULT_STANDARDS.version : (raw.version ?? DEFAULT_STANDARDS.version),
     baseTimes: { ...DEFAULT_STANDARDS.baseTimes, ...(raw.baseTimes ?? {}) },
     coatingFactors: { ...DEFAULT_STANDARDS.coatingFactors, ...(raw.coatingFactors ?? {}) },
-    departments:
-      Array.isArray(raw.departments) && raw.departments.length === DEFAULT_STANDARDS.departments.length
-        ? raw.departments
-        : structuredClone(DEFAULT_STANDARDS.departments),
+    departments,
     complexityTables: {
       ...DEFAULT_STANDARDS.complexityTables,
       ...(raw.complexityTables ?? {}),
@@ -182,6 +215,10 @@ function mergeStandards(raw: Partial<ProcessStandards> | null | undefined): Proc
         ...(raw.rates?.stencilCosts ?? {}),
       },
     },
+    learningCurve: {
+      ...DEFAULT_STANDARDS.learningCurve,
+      ...(raw.learningCurve ?? {}),
+    },
     mechanicalCatalog:
       Array.isArray(raw.mechanicalCatalog) && raw.mechanicalCatalog.length > 0
         ? raw.mechanicalCatalog
@@ -194,10 +231,7 @@ function mergeStandards(raw: Partial<ProcessStandards> | null | undefined): Proc
       Array.isArray(raw.nreMechDocTiers) && raw.nreMechDocTiers.length > 0
         ? raw.nreMechDocTiers
         : structuredClone(DEFAULT_STANDARDS.nreMechDocTiers),
-    difficultyPresets:
-      Array.isArray(raw.difficultyPresets) && raw.difficultyPresets.length > 0
-        ? raw.difficultyPresets
-        : structuredClone(DEFAULT_STANDARDS.difficultyPresets),
+    difficultyPresets,
     branding: {
       ...DEFAULT_STANDARDS.branding,
       ...(raw.branding ?? {}),

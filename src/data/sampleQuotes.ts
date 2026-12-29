@@ -266,7 +266,7 @@ export const SAMPLE_QUOTES: QuoteRecord[] = [
 
     overrides: {
       presetId: 'normal',
-      globalLearningCurve: 0.99,
+      globalLearningCurve: null,
       globalDifficultyFactor: 1.0,
       mfgOhRate: null,
       nreOhRate: null,
