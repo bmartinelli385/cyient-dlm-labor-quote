@@ -469,7 +469,7 @@ export const COMPLEXITY_LABELS: Record<ComplexityLevel, string> = {
 
 export const TRACEABILITY_LABELS: Record<0 | 1 | 2 | 3 | 4, string> = {
   0: '0 - N/A',
-  1: '1 - Per Lot of Assembly',
+  1: '1 - Per Lot',
   2: '2 - Per PCB',
   3: '3 - Per Code',
   4: '4 - Per RefDes',

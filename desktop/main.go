@@ -8,10 +8,12 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"mime"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -37,6 +39,13 @@ type Server struct {
 }
 
 func main() {
+	_ = mime.AddExtensionType(".js", "text/javascript; charset=utf-8")
+	_ = mime.AddExtensionType(".mjs", "text/javascript; charset=utf-8")
+	_ = mime.AddExtensionType(".css", "text/css; charset=utf-8")
+	_ = mime.AddExtensionType(".svg", "image/svg+xml")
+	_ = mime.AddExtensionType(".json", "application/json; charset=utf-8")
+	_ = mime.AddExtensionType(".wasm", "application/wasm")
+
 	portFlag := flag.Int("port", 0, "Local port to bind (0 = automatic)")
 	noBrowser := flag.Bool("no-browser", false, "Do not automatically launch desktop window")
 	dataDirFlag := flag.String("data-dir", "", "Optional custom data directory (defaults to ./cyient-quote-data next to executable)")
@@ -127,15 +136,28 @@ func main() {
 func spaFileServer(root fs.FS) http.Handler {
 	fileServer := http.FileServer(http.FS(root))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		clean := strings.TrimPrefix(filepath.Clean(r.URL.Path), "/")
-		if clean == "" || clean == "." {
-			fileServer.ServeHTTP(w, r)
-			return
-		}
-		if f, err := root.Open(clean); err == nil {
-			_ = f.Close()
-			fileServer.ServeHTTP(w, r)
-			return
+		clean := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
+		if clean != "" && clean != "." {
+			if f, err := root.Open(clean); err == nil {
+				stat, statErr := f.Stat()
+				_ = f.Close()
+				if statErr == nil && !stat.IsDir() {
+					switch strings.ToLower(path.Ext(clean)) {
+					case ".js", ".mjs":
+						w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+					case ".css":
+						w.Header().Set("Content-Type", "text/css; charset=utf-8")
+					case ".svg":
+						w.Header().Set("Content-Type", "image/svg+xml")
+					}
+					fileServer.ServeHTTP(w, r)
+					return
+				}
+			}
+			if strings.HasPrefix(clean, "assets/") || path.Ext(clean) != "" {
+				http.NotFound(w, r)
+				return
+			}
 		}
 		data, err := fs.ReadFile(root, "index.html")
 		if err != nil {

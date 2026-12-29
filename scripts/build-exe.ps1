@@ -4,6 +4,13 @@ $RootDir = Split-Path -Parent $PSScriptRoot
 Push-Location $RootDir
 
 try {
+    if (-not (Get-Command go -ErrorAction SilentlyContinue)) {
+        $DefaultGoBin = "C:\Program Files\Go\bin"
+        if (Test-Path (Join-Path $DefaultGoBin "go.exe")) {
+            $env:Path = "$DefaultGoBin;$env:Path"
+        }
+    }
+
     Write-Host "1/3 Building React + TypeScript + Tailwind production bundle..." -ForegroundColor Cyan
     npm run build
 
