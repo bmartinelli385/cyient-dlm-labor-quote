@@ -1,12 +1,139 @@
-import { DEFAULT_API_CONFIG, DEFAULT_STANDARDS } from '../data/defaultStandards';
+import { createBlankQuote, DEFAULT_API_CONFIG, DEFAULT_STANDARDS } from '../data/defaultStandards';
 import { SAMPLE_QUOTES } from '../data/sampleQuotes';
 import type {
   ApiConfig,
+  BomCategory,
+  BomLineItem,
   PartCacheEntry,
   ProcessStandards,
   QuoteRecord,
 } from '../types/quote';
 import type { ApiLookupItemResult } from '../utils/bomClassifier';
+
+const VALID_BOM_CATEGORIES = new Set<BomCategory>([
+  'SMD',
+  'TH',
+  'Mechanical',
+  'Chemical',
+  'Cable',
+  'PCB',
+  'LabelPack',
+  'DNP',
+]);
+
+function normalizeBomItem(raw: Partial<BomLineItem>, idx: number): BomLineItem {
+  const refDes = typeof raw.refDes === 'string' ? raw.refDes : '';
+  const refDesList = Array.isArray(raw.refDesList)
+    ? raw.refDesList.map((r) => String(r))
+    : refDes
+      ? refDes.split(/[,;\s]+/).filter(Boolean)
+      : [];
+  const category: BomCategory =
+    raw.category && VALID_BOM_CATEGORIES.has(raw.category) ? raw.category : 'SMD';
+
+  return {
+    id: typeof raw.id === 'string' && raw.id ? raw.id : `bom_${idx + 1}`,
+    rowNumber: typeof raw.rowNumber === 'number' ? raw.rowNumber : idx + 1,
+    level: typeof raw.level === 'string' ? raw.level : '',
+    assemblyGroup: typeof raw.assemblyGroup === 'string' ? raw.assemblyGroup : 'PCBA',
+    findNumber: typeof raw.findNumber === 'string' ? raw.findNumber : '',
+    customerPartNumber: typeof raw.customerPartNumber === 'string' ? raw.customerPartNumber : '',
+    partType: typeof raw.partType === 'string' ? raw.partType : '',
+    uom: typeof raw.uom === 'string' ? raw.uom : '',
+    refDes,
+    refDesList,
+    mpn: typeof raw.mpn === 'string' ? raw.mpn : '',
+    manufacturer: typeof raw.manufacturer === 'string' ? raw.manufacturer : '',
+    alternates: Array.isArray(raw.alternates) ? raw.alternates : [],
+    mergedRowCount:
+      typeof raw.mergedRowCount === 'number' && raw.mergedRowCount > 0 ? raw.mergedRowCount : 1,
+    description: typeof raw.description === 'string' ? raw.description : '',
+    packageFootprint: typeof raw.packageFootprint === 'string' ? raw.packageFootprint : '',
+    rawQty: typeof raw.rawQty === 'string' ? raw.rawQty : String(raw.qtyPerAssembly ?? 0),
+    qtyPerAssembly: typeof raw.qtyPerAssembly === 'number' ? raw.qtyPerAssembly : 0,
+    isAsRequired: Boolean(raw.isAsRequired),
+    dnpRaw: typeof raw.dnpRaw === 'string' ? raw.dnpRaw : '',
+    category,
+    thRouting: raw.thRouting === 'BW' || raw.thRouting === 'SS' || raw.thRouting === 'AW' ? raw.thRouting : null,
+    pinCount: typeof raw.pinCount === 'number' ? raw.pinCount : 0,
+    xrayFlag: Boolean(raw.xrayFlag),
+    finePitchFlag: Boolean(raw.finePitchFlag),
+    handSolderSmtFlag: Boolean(raw.handSolderSmtFlag),
+    milSpecPrepFlag: Boolean(raw.milSpecPrepFlag),
+    suggestedMechOpId: typeof raw.suggestedMechOpId === 'string' ? raw.suggestedMechOpId : null,
+    confidence:
+      raw.confidence === 'high' || raw.confidence === 'medium' || raw.confidence === 'low'
+        ? raw.confidence
+        : 'low',
+    source:
+      raw.source === 'cache' ||
+      raw.source === 'heuristic' ||
+      raw.source === 'digikey' ||
+      raw.source === 'mouser' ||
+      raw.source === 'findchips' ||
+      raw.source === 'manual'
+        ? raw.source
+        : 'heuristic',
+    rememberMpn: Boolean(raw.rememberMpn),
+    ...(raw.apiNotes ? { apiNotes: raw.apiNotes } : {}),
+    ...(raw.datasheetUrl ? { datasheetUrl: raw.datasheetUrl } : {}),
+    ...(raw.productUrl ? { productUrl: raw.productUrl } : {}),
+  };
+}
+
+export function normalizeQuote(raw: Partial<QuoteRecord>): QuoteRecord {
+  const base = createBlankQuote(DEFAULT_STANDARDS, 0);
+  const bomItems = Array.isArray(raw.bomItems)
+    ? raw.bomItems
+        .filter((it: unknown): it is Partial<BomLineItem> => !!it && typeof it === 'object')
+        .map((it, idx) => normalizeBomItem(it, idx))
+    : [];
+
+  return {
+    ...base,
+    ...raw,
+    id: typeof raw.id === 'string' && raw.id ? raw.id : base.id,
+    qtyTiers:
+      Array.isArray(raw.qtyTiers) && raw.qtyTiers.length > 0 ? raw.qtyTiers : base.qtyTiers,
+    smt: { ...base.smt, ...(raw.smt ?? {}) },
+    thruHole: { ...base.thruHole, ...(raw.thruHole ?? {}) },
+    waveSs: { ...base.waveSs, ...(raw.waveSs ?? {}) },
+    aw: { ...base.aw, ...(raw.aw ?? {}) },
+    wash: { ...base.wash, ...(raw.wash ?? {}) },
+    finalAssembly: { ...base.finalAssembly, ...(raw.finalAssembly ?? {}) },
+    test: { ...base.test, ...(raw.test ?? {}) },
+    mechanical: {
+      ...base.mechanical,
+      ...(raw.mechanical ?? {}),
+      levels:
+        Array.isArray(raw.mechanical?.levels) && raw.mechanical.levels.length > 0
+          ? raw.mechanical.levels.map((lvl) => ({
+              ...lvl,
+              items: Array.isArray(lvl.items) ? lvl.items : [],
+            }))
+          : base.mechanical.levels,
+    },
+    nre: {
+      ...base.nre,
+      ...(raw.nre ?? {}),
+      pcbSupportItems: Array.isArray(raw.nre?.pcbSupportItems) ? raw.nre.pcbSupportItems : [],
+      toolingItems: Array.isArray(raw.nre?.toolingItems) ? raw.nre.toolingItems : [],
+      mechNre: {
+        ...base.nre.mechNre,
+        ...(raw.nre?.mechNre ?? {}),
+        fixtures: Array.isArray(raw.nre?.mechNre?.fixtures) ? raw.nre.mechNre.fixtures : [],
+      },
+    },
+    overrides: {
+      ...base.overrides,
+      ...(raw.overrides ?? {}),
+      baseTimes: { ...(raw.overrides?.baseTimes ?? {}) },
+      departments: { ...(raw.overrides?.departments ?? {}) },
+    },
+    bomItems,
+    revisions: Array.isArray(raw.revisions) ? raw.revisions : [],
+  };
+}
 
 export interface DesktopServerInfo {
   available: boolean;
@@ -106,7 +233,12 @@ export const dataService = {
         const res = await fetch('/api/quotes');
         if (res.ok) {
           const data = await res.json();
-          if (Array.isArray(data) && data.length > 0) return data as QuoteRecord[];
+          if (Array.isArray(data)) {
+            const normalized = data
+              .filter((q): q is Partial<QuoteRecord> => !!q && typeof q === 'object')
+              .map((q) => normalizeQuote(q));
+            if (normalized.length > 0) return normalized;
+          }
         }
       } catch {
         // Fall through to sample
@@ -118,7 +250,12 @@ export const dataService = {
       const raw = localStorage.getItem(LS_KEYS.quotes);
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed as QuoteRecord[];
+        if (Array.isArray(parsed)) {
+          const normalized = parsed
+            .filter((q): q is Partial<QuoteRecord> => !!q && typeof q === 'object')
+            .map((q) => normalizeQuote(q));
+          if (normalized.length > 0) return normalized;
+        }
       }
     } catch {
       // Ignore parse error

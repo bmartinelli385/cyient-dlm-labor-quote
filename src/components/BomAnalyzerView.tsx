@@ -1345,7 +1345,7 @@ export function BomAnalyzerView({
                 </thead>
                 <tbody className="divide-y divide-[#ECEEEF]">
                   {filteredItems.map((it) => {
-                    const catMeta = BOM_CATEGORIES.find((c) => c.id === it.category)!;
+                    const catMeta = BOM_CATEGORIES.find((c) => c.id === it.category) ?? BOM_CATEGORIES[0];
                     const alts = it.alternates ?? [];
                     const refList = it.refDesList ?? (it.refDes ? [it.refDes] : []);
                     const mergedCount = it.mergedRowCount ?? 1;

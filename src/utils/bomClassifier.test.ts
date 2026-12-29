@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_STANDARDS } from '../data/defaultStandards';
 import { SAMPLE_BOM_ROWS } from '../data/sampleQuotes';
-import type { PartCacheEntry } from '../types/quote';
+import { normalizeQuote } from '../services/dataService';
+import type { PartCacheEntry, QuoteRecord } from '../types/quote';
 import {
   classifyBomItem,
   extractPinCount,
@@ -408,5 +409,57 @@ describe('bomParser & bomClassifier', () => {
     expect(match!.mapping.customerPartNumber).toBe(1);
     expect(match!.mapping.mpn).toBe(3);
     expect(match!.mapping.qty).toBe(5);
+  });
+
+  it('migrates legacy saved quotes whose bomItems omit newer fields', () => {
+    const legacy = {
+      id: 'qt_legacy_1',
+      quoteNumber: 'CLQ-2026-0099',
+      customer: 'Legacy Customer',
+      partNumber: 'LEGACY-01',
+      bomItems: [
+        {
+          id: 'bom_legacy_1',
+          rowNumber: 1,
+          level: '1',
+          assemblyGroup: 'PCBA',
+          refDes: 'C1, C2 C3',
+          mpn: 'CL10B104KB8NNNC',
+          manufacturer: 'Samsung',
+          description: 'CAP CER 0.1UF 50V 0603',
+          packageFootprint: '0603',
+          rawQty: '3',
+          qtyPerAssembly: 3,
+          isAsRequired: false,
+          dnpRaw: '',
+          category: 'SMD',
+          thRouting: null,
+          pinCount: 0,
+          xrayFlag: false,
+          finePitchFlag: false,
+          handSolderSmtFlag: false,
+          milSpecPrepFlag: false,
+          suggestedMechOpId: null,
+          confidence: 'high',
+          source: 'heuristic',
+          rememberMpn: false,
+        },
+      ],
+    } as unknown as Partial<QuoteRecord>;
+
+    const migrated = normalizeQuote(legacy);
+    expect(migrated.id).toBe('qt_legacy_1');
+    expect(migrated.customer).toBe('Legacy Customer');
+    expect(migrated.bomItems).toHaveLength(1);
+    const item = migrated.bomItems[0];
+    expect(item.findNumber).toBe('');
+    expect(item.customerPartNumber).toBe('');
+    expect(item.partType).toBe('');
+    expect(item.uom).toBe('');
+    expect(item.refDesList).toEqual(['C1', 'C2', 'C3']);
+    expect(item.alternates).toEqual([]);
+    expect(item.mergedRowCount).toBe(1);
+    expect(migrated.mechanical.levels.length).toBeGreaterThan(0);
+    expect(migrated.revisions).toEqual([]);
   });
 });

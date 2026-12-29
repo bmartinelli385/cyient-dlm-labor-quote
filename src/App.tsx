@@ -23,6 +23,7 @@ import { ProcessStandardsView } from './components/ProcessStandardsView';
 import { QuoteBuilderView } from './components/QuoteBuilderView';
 import { QuoteLibraryView } from './components/QuoteLibraryView';
 import { createBlankQuote, DEFAULT_API_CONFIG, DEFAULT_STANDARDS, makeId } from './data/defaultStandards';
+import { SAMPLE_QUOTES } from './data/sampleQuotes';
 import { dataService, type DesktopServerInfo } from './services/dataService';
 import { exportQuoteToExcel } from './services/excelExport';
 import type {
@@ -72,23 +73,34 @@ export function App() {
   useEffect(() => {
     let cancelled = false;
     async function init() {
-      const info = await dataService.detectDesktopMode();
-      if (cancelled) return;
-      setDesktopInfo(info);
+      try {
+        const info = await dataService.detectDesktopMode();
+        if (cancelled) return;
+        setDesktopInfo(info);
 
-      const [loadedStd, loadedQuotes, loadedCache, loadedApi] = await Promise.all([
-        dataService.loadStandards(),
-        dataService.loadQuotes(),
-        dataService.loadPartCache(),
-        dataService.loadApiConfig(),
-      ]);
-      if (cancelled) return;
-      setStandards(loadedStd);
-      setQuotes(loadedQuotes);
-      setActiveQuoteId(loadedQuotes[0]?.id ?? '');
-      setPartCache(loadedCache);
-      setApiConfig(loadedApi);
-      setLoaded(true);
+        const [loadedStd, loadedQuotes, loadedCache, loadedApi] = await Promise.all([
+          dataService.loadStandards(),
+          dataService.loadQuotes(),
+          dataService.loadPartCache(),
+          dataService.loadApiConfig(),
+        ]);
+        if (cancelled) return;
+        setStandards(loadedStd);
+        setQuotes(loadedQuotes);
+        setActiveQuoteId(loadedQuotes[0]?.id ?? '');
+        setPartCache(loadedCache);
+        setApiConfig(loadedApi);
+      } catch (err) {
+        console.error('Startup load failed:', err);
+        if (cancelled) return;
+        setStandards(structuredClone(DEFAULT_STANDARDS));
+        const fallback = structuredClone(SAMPLE_QUOTES);
+        setQuotes(fallback);
+        setActiveQuoteId(fallback[0]?.id ?? '');
+        notify('Recovered from data load issue using defaults.', 'warn');
+      } finally {
+        if (!cancelled) setLoaded(true);
+      }
     }
     void init();
     return () => {

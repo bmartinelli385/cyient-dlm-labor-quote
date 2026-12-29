@@ -3,6 +3,7 @@
 package main
 
 import (
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -32,14 +33,20 @@ func openAppWindow(url string, dataDir string) (*exec.Cmd, bool) {
 				"--user-data-dir="+profileDir,
 				"--window-size=1480,940",
 				"--disable-extensions",
+				"--no-first-run",
+				"--no-default-browser-check",
 			)
 			cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 			if err := cmd.Start(); err == nil {
+				log.Printf("Launching app window: %s (pid=%d)", bin, cmd.Process.Pid)
 				return cmd, true
+			} else {
+				log.Printf("Failed to launch %s: %v", bin, err)
 			}
 		}
 	}
 
+	log.Printf("No Edge/Chrome executable found; falling back to rundll32 default browser for %s", url)
 	fallback := exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
 	fallback.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	_ = fallback.Start()

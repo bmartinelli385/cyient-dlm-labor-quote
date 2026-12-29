@@ -8,15 +8,159 @@
       content="Cyient DLM Electronics Assembly & Box Build Labor Quoting Tool — PCBA, Multi-Level Mechanical, BOM Classification, Process Standards, and NRE."
     />
     <title>Cyient DLM — Electronics &amp; Box Build Labor Quoting Tool</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..600&family=JetBrains+Mono:wght@400;500;600&display=swap"
-      rel="stylesheet"
-    />
   </head>
   <body class="bg-[#F4F5F6] text-[#373A3D] antialiased selection:bg-[#009CA6]/20 selection:text-[#007377]">
-    <div id="root"></div>
+    <div id="root">
+      <div
+        style="min-height:100vh;display:flex;align-items:center;justify-content:center;background:#F4F5F6;color:#373A3D;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;padding:24px;"
+      >
+        <div style="text-align:center;">
+          <div
+            style="width:36px;height:36px;border:4px solid #009CA6;border-top-color:transparent;border-radius:9999px;margin:0 auto 12px;animation:cyient-spin 0.8s linear infinite;"
+          ></div>
+          <div style="font-size:14px;font-weight:600;">Starting Cyient DLM Labor Quoting Tool...</div>
+          <div style="font-size:12px;color:#53565A;margin-top:4px;">Loading local workspace</div>
+        </div>
+      </div>
+      <style>
+        @keyframes cyient-spin { to { transform: rotate(360deg); } }
+      </style>
+    </div>
+    <script>
+      (function () {
+        var errors = (window.__CYIENT_BOOT_ERRORS__ = []);
+        function reportError(entry) {
+          errors.push(entry);
+          try {
+            fetch('/api/client-error', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                message: entry.message || '',
+                source: entry.source || '',
+                stack: entry.stack || '',
+                url: window.location.href,
+                userAgent: navigator.userAgent,
+              }),
+            }).catch(function () {});
+          } catch (_) {}
+        }
+        window.addEventListener(
+          'error',
+          function (e) {
+            var target = e.target;
+            if (target && target !== window && (target.src || target.href)) {
+              reportError({
+                message: 'Failed to load resource: ' + (target.src || target.href),
+                source: target.tagName || 'resource',
+                stack: '',
+              });
+            } else {
+              reportError({
+                message: e.message || String(e.error || 'Unknown error'),
+                source: (e.filename || '') + (e.lineno ? ':' + e.lineno + ':' + (e.colno || 0) : ''),
+                stack: e.error && e.error.stack ? String(e.error.stack) : '',
+              });
+            }
+          },
+          true
+        );
+        window.addEventListener('unhandledrejection', function (e) {
+          var reason = e.reason;
+          reportError({
+            message: 'Unhandled rejection: ' + (reason && reason.message ? reason.message : String(reason)),
+            source: 'unhandledrejection',
+            stack: reason && reason.stack ? String(reason.stack) : '',
+          });
+        });
+
+        setTimeout(function () {
+          if (window.__CYIENT_APP_MOUNTED__) return;
+          var root = document.getElementById('root');
+          if (!root) return;
+          var modScript = document.querySelector('script[type="module"]');
+          var modSrc = modScript ? modScript.getAttribute('src') || '(inline)' : '(missing)';
+
+          root.innerHTML = '';
+          var wrap = document.createElement('div');
+          wrap.style.cssText =
+            "min-height:100vh;display:flex;align-items:center;justify-content:center;background:#F4F5F6;color:#373A3D;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;padding:24px;";
+          var card = document.createElement('div');
+          card.style.cssText =
+            'max-width:640px;width:100%;background:#FFFFFF;border:1px solid #FECACA;border-radius:12px;padding:24px;box-shadow:0 4px 12px rgba(0,0,0,0.08);';
+
+          var h1 = document.createElement('h1');
+          h1.style.cssText = 'margin:0 0 8px;font-size:18px;font-weight:700;color:#BE123C;';
+          h1.textContent = 'App failed to finish starting';
+          card.appendChild(h1);
+
+          var p = document.createElement('p');
+          p.style.cssText = 'margin:0 0 12px;font-size:13px;color:#53565A;line-height:1.45;';
+          p.textContent =
+            'The interface did not mount within 6 seconds. Diagnostic details are below and any captured errors were also sent to cyient-quote-data\\server.log.';
+          card.appendChild(p);
+
+          var meta = document.createElement('pre');
+          meta.style.cssText =
+            'margin:0 0 12px;padding:10px 12px;background:#F8FAFB;border:1px solid #E2E5E9;border-radius:8px;font-size:12px;font-family:Consolas,monospace;white-space:pre-wrap;word-break:break-word;';
+          var lines = ['URL: ' + window.location.href, 'Module Script: ' + modSrc, 'Health Check: checking...'];
+          meta.textContent = lines.join('\n');
+          card.appendChild(meta);
+
+          var errBox = document.createElement('pre');
+          errBox.style.cssText =
+            'margin:0 0 14px;padding:10px 12px;background:#FFF1F2;border:1px solid #FECDD3;border-radius:8px;font-size:12px;font-family:Consolas,monospace;color:#881337;white-space:pre-wrap;word-break:break-word;max-height:220px;overflow:auto;';
+          if (errors.length === 0) {
+            errBox.textContent = 'No JavaScript or resource errors were captured yet.';
+          } else {
+            errBox.textContent = errors
+              .map(function (er, i) {
+                return (
+                  '#' +
+                  (i + 1) +
+                  ' [' +
+                  (er.source || 'error') +
+                  '] ' +
+                  er.message +
+                  (er.stack ? '\n' + er.stack : '')
+                );
+              })
+              .join('\n\n');
+          }
+          card.appendChild(errBox);
+
+          var btn = document.createElement('button');
+          btn.textContent = 'Reload App';
+          btn.style.cssText =
+            'background:#009CA6;color:#FFFFFF;border:none;border-radius:7px;padding:8px 16px;font-size:13px;font-weight:600;cursor:pointer;';
+          btn.onclick = function () {
+            window.location.reload();
+          };
+          card.appendChild(btn);
+
+          var tip = document.createElement('div');
+          tip.style.cssText = 'margin-top:12px;font-size:11px;color:#53565A;';
+          tip.textContent =
+            'Tip: Check release\\cyient-quote-data\\server.log next to the .exe or press F12 in this window for Console/Network details.';
+          card.appendChild(tip);
+
+          wrap.appendChild(card);
+          root.appendChild(wrap);
+
+          fetch('/api/health')
+            .then(function (res) {
+              return res.text().then(function (txt) {
+                lines[2] = 'Health Check: HTTP ' + res.status + ' ' + txt;
+                meta.textContent = lines.join('\n');
+              });
+            })
+            .catch(function (err) {
+              lines[2] = 'Health Check: FAILED (' + (err && err.message ? err.message : String(err)) + ')';
+              meta.textContent = lines.join('\n');
+            });
+        }, 6000);
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

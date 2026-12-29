@@ -11,6 +11,15 @@ echo "2/3 Copying dist/ into desktop/web/ for Go embed..."
 rm -rf "$ROOT_DIR/desktop/web"
 cp -R "$ROOT_DIR/dist" "$ROOT_DIR/desktop/web"
 
+if [[ ! -f "$ROOT_DIR/desktop/web/index.html" ]]; then
+  echo "ERROR: desktop/web/index.html missing after copy" >&2
+  exit 1
+fi
+compgen -G "$ROOT_DIR/desktop/web/assets/*.js" > /dev/null || {
+  echo "ERROR: no JS bundle found in desktop/web/assets after copy" >&2
+  exit 1
+}
+
 mkdir -p "$ROOT_DIR/release"
 
 echo "3/3 Cross-compiling self-contained Windows x64 executable..."

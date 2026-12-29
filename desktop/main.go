@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"embed"
 	"encoding/json"
 	"flag"
@@ -17,6 +18,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -36,6 +38,25 @@ type Server struct {
 	partCachePath string
 	apiConfigPath string
 	lookupClient  *PartLookupClient
+	onActivity    func()
+}
+
+func setupLogging(baseDir string) func() {
+	logPath := filepath.Join(baseDir, "server.log")
+	flags := os.O_CREATE | os.O_WRONLY | os.O_APPEND
+	if info, err := os.Stat(logPath); err == nil && info.Size() > 1<<20 {
+		flags = os.O_CREATE | os.O_WRONLY | os.O_TRUNC
+	}
+	f, err := os.OpenFile(logPath, flags, 0o644)
+	if err != nil {
+		log.Printf("warning: failed to open log file %s: %v", logPath, err)
+		return func() {}
+	}
+	log.SetOutput(io.MultiWriter(os.Stderr, f))
+	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
+	return func() {
+		_ = f.Close()
+	}
 }
 
 func main() {
@@ -63,6 +84,14 @@ func main() {
 	if err := os.MkdirAll(baseDir, 0o755); err != nil {
 		log.Fatalf("failed to create data directory %s: %v", baseDir, err)
 	}
+	closeLog := setupLogging(baseDir)
+	defer closeLog()
+
+	var lastActivity atomic.Int64
+	lastActivity.Store(time.Now().UnixNano())
+	touchActivity := func() {
+		lastActivity.Store(time.Now().UnixNano())
+	}
 
 	srv := &Server{
 		dataDir:       baseDir,
@@ -71,6 +100,7 @@ func main() {
 		partCachePath: filepath.Join(baseDir, "part-cache.json"),
 		apiConfigPath: filepath.Join(baseDir, "api-config.json"),
 		lookupClient:  newPartLookupClient(),
+		onActivity:    touchActivity,
 	}
 
 	webFS, err := fs.Sub(embeddedWeb, "web")
@@ -78,8 +108,27 @@ func main() {
 		log.Fatalf("embedded web bundle missing: %v", err)
 	}
 
+	var embeddedFiles []string
+	if walkErr := fs.WalkDir(webFS, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() {
+			embeddedFiles = append(embeddedFiles, p)
+		}
+		return nil
+	}); walkErr != nil {
+		log.Printf("ERROR walking embedded web FS: %v", walkErr)
+	} else {
+		log.Printf("Embedded web assets (%d files): %s", len(embeddedFiles), strings.Join(embeddedFiles, ", "))
+	}
+	if _, err := fs.ReadFile(webFS, "index.html"); err != nil {
+		log.Printf("ERROR: embedded index.html missing or unreadable: %v", err)
+	}
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/health", srv.handleHealth)
+	mux.HandleFunc("/api/client-error", srv.handleClientError)
 	mux.HandleFunc("/api/quotes", srv.jsonFileHandler(srv.quotesPath, "[]"))
 	mux.HandleFunc("/api/standards", srv.jsonFileHandler(srv.standardsPath, "null"))
 	mux.HandleFunc("/api/part-cache", srv.jsonFileHandler(srv.partCachePath, "{}"))
@@ -87,7 +136,7 @@ func main() {
 	mux.HandleFunc("/api/parts/lookup", srv.handlePartsLookup)
 	mux.HandleFunc("/api/parts/test-connection", srv.handleTestConnection)
 	mux.HandleFunc("/api/open-data-dir", srv.handleOpenDataDir)
-	mux.Handle("/", spaFileServer(webFS))
+	mux.Handle("/", spaFileServer(webFS, touchActivity))
 
 	addr := fmt.Sprintf("127.0.0.1:%d", *portFlag)
 	ln, err := net.Listen("tcp", addr)
@@ -117,8 +166,13 @@ func main() {
 			appCmdDone = make(chan struct{})
 			go func() {
 				_ = cmd.Wait()
-				if time.Since(startTime) > 3*time.Second {
+				elapsed := time.Since(startTime)
+				sinceActivity := time.Since(time.Unix(0, lastActivity.Load()))
+				log.Printf("Browser process exited after %v (last HTTP activity %v ago)", elapsed.Round(time.Millisecond), sinceActivity.Round(time.Millisecond))
+				if elapsed > 5*time.Second && sinceActivity > 3*time.Second {
 					close(appCmdDone)
+				} else {
+					log.Printf("Keeping server alive (browser likely handed off to an existing window or page is still loading)")
 				}
 			}()
 		}
@@ -131,56 +185,130 @@ func main() {
 	case <-sigCh:
 	case <-appCmdDone:
 	}
+	log.Printf("Shutting down Cyient DLM Labor Quoting Tool server")
 }
 
-func spaFileServer(root fs.FS) http.Handler {
-	fileServer := http.FileServer(http.FS(root))
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		clean := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
-		if clean != "" && clean != "." {
-			if f, err := root.Open(clean); err == nil {
-				stat, statErr := f.Stat()
-				_ = f.Close()
-				if statErr == nil && !stat.IsDir() {
-					switch strings.ToLower(path.Ext(clean)) {
-					case ".js", ".mjs":
-						w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
-					case ".css":
-						w.Header().Set("Content-Type", "text/css; charset=utf-8")
-					case ".svg":
-						w.Header().Set("Content-Type", "image/svg+xml")
-					}
-					fileServer.ServeHTTP(w, r)
-					return
-				}
-			}
-			if strings.HasPrefix(clean, "assets/") || path.Ext(clean) != "" {
-				http.NotFound(w, r)
-				return
-			}
+func serveIndexHTML(w http.ResponseWriter, root fs.FS) {
+	data, err := fs.ReadFile(root, "index.html")
+	if err != nil {
+		log.Printf("ERROR serving index.html: %v", err)
+		http.Error(w, "index.html not found", http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
+	w.Header().Set("Pragma", "no-cache")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	_, _ = w.Write(data)
+}
+
+func contentTypeForPath(clean string, data []byte) string {
+	ext := strings.ToLower(path.Ext(clean))
+	switch ext {
+	case ".js", ".mjs":
+		return "text/javascript; charset=utf-8"
+	case ".css":
+		return "text/css; charset=utf-8"
+	case ".html", ".htm":
+		return "text/html; charset=utf-8"
+	case ".svg":
+		return "image/svg+xml"
+	case ".json":
+		return "application/json; charset=utf-8"
+	case ".png":
+		return "image/png"
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".ico":
+		return "image/x-icon"
+	case ".woff2":
+		return "font/woff2"
+	case ".woff":
+		return "font/woff"
+	case ".wasm":
+		return "application/wasm"
+	default:
+		if ct := mime.TypeByExtension(ext); ct != "" {
+			return ct
 		}
-		data, err := fs.ReadFile(root, "index.html")
-		if err != nil {
-			http.Error(w, "index.html not found", http.StatusNotFound)
+		return http.DetectContentType(data)
+	}
+}
+
+func spaFileServer(root fs.FS, onRequest func()) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if onRequest != nil {
+			onRequest()
+		}
+		clean := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
+		if clean == "" || clean == "." || clean == "index.html" {
+			serveIndexHTML(w, root)
 			return
 		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write(data)
+		if data, err := fs.ReadFile(root, clean); err == nil {
+			w.Header().Set("Content-Type", contentTypeForPath(clean, data))
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			if strings.HasPrefix(clean, "assets/") {
+				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			} else {
+				w.Header().Set("Cache-Control", "no-cache")
+			}
+			http.ServeContent(w, r, path.Base(clean), time.Time{}, bytes.NewReader(data))
+			return
+		}
+		if strings.HasPrefix(clean, "assets/") || path.Ext(clean) != "" {
+			log.Printf("HTTP 404 missing asset: %s", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		serveIndexHTML(w, root)
 	})
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
+	if s.onActivity != nil {
+		s.onActivity()
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":  "ok",
 		"version": appVersion,
 		"dataDir": s.dataDir,
 	})
+}
+
+func (s *Server) handleClientError(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if s.onActivity != nil {
+		s.onActivity()
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, 16<<10))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	var payload struct {
+		Message   string `json:"message"`
+		Source    string `json:"source"`
+		Stack     string `json:"stack"`
+		URL       string `json:"url"`
+		UserAgent string `json:"userAgent"`
+	}
+	if err := json.Unmarshal(body, &payload); err == nil && (payload.Message != "" || payload.Source != "" || payload.Stack != "") {
+		log.Printf("[CLIENT ERROR] url=%q source=%q message=%q stack=%q ua=%q", payload.URL, payload.Source, payload.Message, payload.Stack, payload.UserAgent)
+	} else {
+		log.Printf("[CLIENT ERROR] raw=%q", strings.TrimSpace(string(body)))
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"logged": true})
 }
 
 func (s *Server) jsonFileHandler(filePath string, emptyFallback string) http.HandlerFunc {
@@ -193,6 +321,7 @@ func (s *Server) jsonFileHandler(filePath string, emptyFallback string) http.Han
 			if err != nil {
 				if os.IsNotExist(err) {
 					w.Header().Set("Content-Type", "application/json; charset=utf-8")
+					w.Header().Set("Cache-Control", "no-store")
 					_, _ = w.Write([]byte(emptyFallback))
 					return
 				}
@@ -200,6 +329,7 @@ func (s *Server) jsonFileHandler(filePath string, emptyFallback string) http.Han
 				return
 			}
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-store")
 			_, _ = w.Write(raw)
 
 		case http.MethodPut, http.MethodPost:
