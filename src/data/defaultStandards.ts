@@ -8,6 +8,7 @@ import type {
   QuoteRecord,
 } from '../types/quote';
 import { buildFlowFromTypeIds } from './processCatalog';
+import { ensureFlowGraphInitialized } from '../utils/processFlowGraph';
 
 export const MECHANICAL_CATEGORIES: MechanicalCategory[] = [
   'Rail & Panel Assembly',
@@ -483,16 +484,21 @@ export function createBlankQuote(standards: ProcessStandards, existingCount = 0)
     },
 
     bomItems: [],
-    processFlow: buildFlowFromTypeIds([
-      'recv_cots',
-      'inventory',
-      'smt_kit',
-      'smt',
-      'labeling',
-      'final_inspection',
-      'packaging',
-      'shipping',
-    ]),
+    ...(() => {
+      const graph = ensureFlowGraphInitialized(
+        buildFlowFromTypeIds([
+          'recv_cots',
+          'inventory',
+          'smt_kit',
+          'smt',
+          'labeling',
+          'final_inspection',
+          'packaging',
+          'shipping',
+        ])
+      );
+      return { processFlow: graph.steps, processEdges: graph.edges };
+    })(),
     revisions: [],
   };
 }

@@ -31,6 +31,11 @@ import type {
 } from '../types/quote';
 import { fmtCurrency, fmtNumber } from '../utils/format';
 import { buildProcessWhatIfScenario } from '../utils/processFlowEngine';
+import {
+  NODE_HEIGHT,
+  pruneAndBridgeEdgesOnDelete,
+  snapToGrid,
+} from '../utils/processFlowGraph';
 import type { WhatIfScenarioSpec } from '../utils/quoteEngine';
 import {
   ProcessSpreadsheetTable,
@@ -156,7 +161,21 @@ export function ProcessFlowWorkspaceView({
   const duplicateStep = (stepId: string) => {
     const res = duplicateProcessStep(flow, stepId, quote);
     if (!res) return;
-    onChange((q) => syncQuoteFlagsFromProcessFlow(q, res.nextFlow));
+    const source = flow.find((s) => s.id === stepId);
+    const positionedFlow = source?.position
+      ? res.nextFlow.map((s) =>
+          s.id === res.duplicatedStep.id
+            ? {
+                ...s,
+                position: {
+                  x: snapToGrid(source.position!.x + 40),
+                  y: snapToGrid(source.position!.y + NODE_HEIGHT + 34),
+                },
+              }
+            : s
+        )
+      : res.nextFlow;
+    onChange((q) => syncQuoteFlagsFromProcessFlow(q, positionedFlow));
     setSelectedStepId(res.duplicatedStep.id);
     onNotify(
       `Duplicated as "${res.duplicatedStep.label}" (OP-${res.duplicatedStep.opNumber}) with independent parameters.`
@@ -165,7 +184,13 @@ export function ProcessFlowWorkspaceView({
 
   const removeStep = (stepId: string) => {
     const next = renumberProcessFlow(flow.filter((s) => s.id !== stepId));
-    onChange((q) => ({ ...q, processFlow: next }));
+    onChange((q) => ({
+      ...q,
+      processFlow: next,
+      ...(Array.isArray(q.processEdges)
+        ? { processEdges: pruneAndBridgeEdgesOnDelete(q.processEdges, stepId) }
+        : {}),
+    }));
     if (selectedStepId === stepId) {
       setSelectedStepId(next[0]?.id ?? '');
     }

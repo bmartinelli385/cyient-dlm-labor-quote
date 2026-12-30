@@ -45,6 +45,7 @@ import type {
   QuoteStatus,
 } from './types/quote';
 import { calculateProcessFlowQuote } from './utils/processFlowEngine';
+import { ensureFlowGraphInitialized } from './utils/processFlowGraph';
 import { calculateQuote } from './utils/quoteEngine';
 
 type ActiveTab =
@@ -296,7 +297,11 @@ export function App() {
       }
 
       const renumbered = renumberProcessFlow(merged);
-      return syncQuoteFlagsFromProcessFlow(q, renumbered);
+      const initialized = ensureFlowGraphInitialized(renumbered, q.processEdges);
+      return {
+        ...syncQuoteFlagsFromProcessFlow(q, initialized.steps),
+        processEdges: initialized.edges,
+      };
     });
   };
 

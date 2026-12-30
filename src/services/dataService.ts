@@ -10,6 +10,7 @@ import type {
   QuoteRecord,
 } from '../types/quote';
 import type { ApiLookupItemResult } from '../utils/bomClassifier';
+import { ensureFlowGraphInitialized } from '../utils/processFlowGraph';
 
 const VALID_BOM_CATEGORIES = new Set<BomCategory>([
   'SMD',
@@ -137,12 +138,20 @@ export function normalizeQuote(raw: Partial<QuoteRecord>): QuoteRecord {
       Array.isArray(raw.processFlow) && raw.processFlow.length > 0
         ? raw.processFlow
         : [],
+    ...(Array.isArray(raw.processEdges) ? { processEdges: raw.processEdges } : {}),
     revisions: Array.isArray(raw.revisions) ? raw.revisions : [],
   };
 
   if (merged.processFlow.length === 0) {
     merged.processFlow = deriveInitialProcessFlowFromQuote(merged);
   }
+
+  const initializedGraph = ensureFlowGraphInitialized(
+    merged.processFlow,
+    Array.isArray(raw.processEdges) ? raw.processEdges : undefined
+  );
+  merged.processFlow = initializedGraph.steps;
+  merged.processEdges = initializedGraph.edges;
 
   return merged;
 }

@@ -558,6 +558,7 @@ export interface QuoteRecord {
 
   // Process Flow Routing & Labor Definitions
   processFlow: ProcessStepInstance[];
+  processEdges?: ProcessFlowEdge[];
 
   // Revision snapshots
   revisions: QuoteRevisionSnapshot[];
@@ -848,6 +849,19 @@ export interface ProcessStepEngineParams {
   mechLevelId?: string;
 }
 
+export type ProcessPortSide = 'top' | 'right' | 'bottom' | 'left';
+export type ProcessEdgeStyle = 'solid' | 'dashed';
+
+export interface ProcessFlowEdge {
+  id: string;
+  sourceStepId: string;
+  targetStepId: string;
+  sourcePort?: ProcessPortSide;
+  targetPort?: ProcessPortSide;
+  label?: string;
+  style?: ProcessEdgeStyle;
+}
+
 export interface ProcessStepInstance {
   id: string;
   typeId: ProcessStepTypeId;
@@ -871,6 +885,7 @@ export interface ProcessStepInstance {
   timeMultiplier: number;
   notes: string;
   engineParams?: ProcessStepEngineParams;
+  position?: { x: number; y: number };
 }
 
 export interface ProcessStepSubDetail {

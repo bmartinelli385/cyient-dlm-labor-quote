@@ -1,5 +1,6 @@
 import type { QuoteRecord } from '../types/quote';
 import { buildFlowFromTypeIds } from './processCatalog';
+import { ensureFlowGraphInitialized } from '../utils/processFlowGraph';
 
 /**
  * Sample realistic quote modeled directly on Labor_Quote_Sheet_REV_3.8.4.xlsm
@@ -281,31 +282,36 @@ export const SAMPLE_QUOTES: QuoteRecord[] = [
     },
 
     bomItems: [],
-    processFlow: buildFlowFromTypeIds([
-      'recv_cots',
-      'recv_drawing',
-      'inventory',
-      'smt_kit',
-      'th_kit',
-      'mech_kit',
-      'comp_prep',
-      'board_prep_uid',
-      'smt',
-      'th_insertion_bw',
-      'wave',
-      'depanel_router',
-      'wash_machine',
-      'after_wave',
-      'labeling',
-      'test_fpt',
-      'test_programming',
-      'test_fct',
-      'mech_assembly',
-      'mech_test',
-      'final_inspection',
-      'packaging',
-      'shipping',
-    ]),
+    ...(() => {
+      const graph = ensureFlowGraphInitialized(
+        buildFlowFromTypeIds([
+          'recv_cots',
+          'recv_drawing',
+          'inventory',
+          'smt_kit',
+          'th_kit',
+          'mech_kit',
+          'comp_prep',
+          'board_prep_uid',
+          'smt',
+          'th_insertion_bw',
+          'wave',
+          'depanel_router',
+          'wash_machine',
+          'after_wave',
+          'labeling',
+          'test_fpt',
+          'test_programming',
+          'test_fct',
+          'mech_assembly',
+          'mech_test',
+          'final_inspection',
+          'packaging',
+          'shipping',
+        ])
+      );
+      return { processFlow: graph.steps, processEdges: graph.edges };
+    })(),
     revisions: [],
   },
 ];
