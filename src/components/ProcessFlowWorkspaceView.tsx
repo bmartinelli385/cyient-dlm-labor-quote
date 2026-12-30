@@ -1,11 +1,13 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type DragEvent } from 'react';
 import {
   ArrowRight,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  Copy,
   GitCompareArrows,
+  GripVertical,
   Plus,
   RotateCcw,
   SlidersHorizontal,
@@ -16,11 +18,14 @@ import {
 } from 'lucide-react';
 import { COMPLEXITY_LABELS } from '../data/defaultStandards';
 import {
-  createProcessStepInstance,
+  duplicateProcessStep,
+  extractEngineParamsForStep,
   getProcessCatalogDef,
   getStageDef,
+  insertNewProcessStepAt,
   PROCESS_STEP_CATALOG,
   renumberProcessFlow,
+  reorderProcessSteps,
   syncQuoteFlagsFromProcessFlow,
 } from '../data/processCatalog';
 import type {
@@ -30,6 +35,7 @@ import type {
   ProcessCalcMode,
   ProcessFlowCalculationResult,
   ProcessStandards,
+  ProcessStepEngineParams,
   ProcessStepInstance,
   ProcessStepTierResult,
   ProcessStepTypeId,
@@ -54,6 +60,10 @@ interface ProcessFlowWorkspaceViewProps {
 
 type WorkspaceMode = 'visual' | 'spreadsheet' | 'whatif';
 type SheetFilter = 'ALL' | 'LABOR' | 'VA' | 'NVA';
+type DropTarget =
+  | { index: number; position: 'before' | 'after' }
+  | { end: true }
+  | null;
 
 function ComplexitySelect({
   value,
@@ -92,6 +102,8 @@ export function ProcessFlowWorkspaceView({
   const [selectedStepId, setSelectedStepId] = useState<string>(quote.processFlow[0]?.id ?? '');
   const [selectedTierIdx, setSelectedTierIdx] = useState<number>(0); // 0 = first order tier, -1 = control
   const [addType, setAddType] = useState<ProcessStepTypeId>('custom');
+  const [dragStepIndex, setDragStepIndex] = useState<number | null>(null);
+  const [dropTarget, setDropTarget] = useState<DropTarget>(null);
 
   const [scenarioA, setScenarioA] = useState<WhatIfScenarioSpec>({
     label: 'Scenario A — Mature Repeat (85% LC)',
@@ -113,6 +125,14 @@ export function ProcessFlowWorkspaceView({
   );
 
   const flow = quote.processFlow ?? [];
+  const typeCounts = useMemo(() => {
+    const map = new Map<ProcessStepTypeId, number>();
+    for (const s of flow) {
+      map.set(s.typeId, (map.get(s.typeId) ?? 0) + 1);
+    }
+    return map;
+  }, [flow]);
+
   const allTiers = [flowCalc.controlTier, ...flowCalc.tiers];
   const displayTier =
     selectedTierIdx === -1
@@ -127,6 +147,11 @@ export function ProcessFlowWorkspaceView({
   const numVal = (v: string) => {
     const n = parseFloat(v);
     return Number.isFinite(n) && n >= 0 ? n : 0;
+  };
+
+  const clearDrag = () => {
+    setDragStepIndex(null);
+    setDropTarget(null);
   };
 
   const applyPreset = (presetId: string) => {
@@ -161,6 +186,16 @@ export function ProcessFlowWorkspaceView({
     onChange((q) => syncQuoteFlagsFromProcessFlow(q, renumbered));
   };
 
+  const duplicateStep = (stepId: string) => {
+    const res = duplicateProcessStep(flow, stepId, quote);
+    if (!res) return;
+    onChange((q) => syncQuoteFlagsFromProcessFlow(q, res.nextFlow));
+    setSelectedStepId(res.duplicatedStep.id);
+    onNotify(
+      `Duplicated as "${res.duplicatedStep.label}" (OP-${res.duplicatedStep.opNumber}) with independent parameters.`
+    );
+  };
+
   const removeStep = (stepId: string) => {
     const next = renumberProcessFlow(flow.filter((s) => s.id !== stepId));
     onChange((q) => ({ ...q, processFlow: next }));
@@ -170,15 +205,102 @@ export function ProcessFlowWorkspaceView({
   };
 
   const addStep = () => {
-    const nextStep = createProcessStepInstance(
+    const { nextFlow, insertedStep } = insertNewProcessStepAt(
+      flow,
       addType,
-      (flow.length + 1) * 10,
+      flow.length,
+      quote,
       addType === 'custom' ? `Custom Step ${flow.length + 1}` : undefined
     );
-    const next = renumberProcessFlow([...flow, nextStep]);
-    onChange((q) => syncQuoteFlagsFromProcessFlow(q, next));
-    setSelectedStepId(nextStep.id);
-    onNotify(`Added "${nextStep.label}" to process flow.`);
+    onChange((q) => syncQuoteFlagsFromProcessFlow(q, nextFlow));
+    setSelectedStepId(insertedStep.id);
+    onNotify(`Added "${insertedStep.label}" at OP-${insertedStep.opNumber}.`);
+  };
+
+  const handleStepDragStart = (e: DragEvent<HTMLElement>, index: number) => {
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', String(index));
+    setDragStepIndex(index);
+  };
+
+  const resolveDraggedIndex = (e: DragEvent<HTMLElement>): number | null => {
+    if (dragStepIndex !== null) return dragStepIndex;
+    const parsed = parseInt(e.dataTransfer.getData('text/plain'), 10);
+    return Number.isFinite(parsed) ? parsed : null;
+  };
+
+  const handleCardDragOver = (e: DragEvent<HTMLElement>, index: number) => {
+    e.preventDefault();
+    const rect = e.currentTarget.getBoundingClientRect();
+    const position: 'before' | 'after' =
+      e.clientX < rect.left + rect.width / 2 ? 'before' : 'after';
+    if (
+      !dropTarget ||
+      !('index' in dropTarget) ||
+      dropTarget.index !== index ||
+      dropTarget.position !== position
+    ) {
+      setDropTarget({ index, position });
+    }
+  };
+
+  const handleCardDrop = (e: DragEvent<HTMLElement>, targetIndex: number) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const fromIdx = resolveDraggedIndex(e);
+    if (fromIdx !== null) {
+      const rect = e.currentTarget.getBoundingClientRect();
+      const position: 'before' | 'after' =
+        e.clientX < rect.left + rect.width / 2 ? 'before' : 'after';
+      const reordered = reorderProcessSteps(flow, fromIdx, targetIndex, position);
+      if (reordered !== flow) {
+        onChange((q) => syncQuoteFlagsFromProcessFlow(q, reordered));
+      }
+    }
+    clearDrag();
+  };
+
+  const handleRowDragOver = (e: DragEvent<HTMLElement>, realIdx: number) => {
+    e.preventDefault();
+    const rect = e.currentTarget.getBoundingClientRect();
+    const position: 'before' | 'after' =
+      e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+    if (
+      !dropTarget ||
+      !('index' in dropTarget) ||
+      dropTarget.index !== realIdx ||
+      dropTarget.position !== position
+    ) {
+      setDropTarget({ index: realIdx, position });
+    }
+  };
+
+  const handleRowDrop = (e: DragEvent<HTMLElement>, targetIdx: number) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const fromIdx = resolveDraggedIndex(e);
+    if (fromIdx !== null) {
+      const rect = e.currentTarget.getBoundingClientRect();
+      const position: 'before' | 'after' =
+        e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+      const reordered = reorderProcessSteps(flow, fromIdx, targetIdx, position);
+      if (reordered !== flow) {
+        onChange((q) => syncQuoteFlagsFromProcessFlow(q, reordered));
+      }
+    }
+    clearDrag();
+  };
+
+  const handleFlowEndDrop = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const fromIdx = resolveDraggedIndex(e);
+    if (fromIdx !== null && flow.length > 0 && fromIdx !== flow.length - 1) {
+      const reordered = reorderProcessSteps(flow, fromIdx, flow.length - 1, 'after');
+      if (reordered !== flow) {
+        onChange((q) => syncQuoteFlagsFromProcessFlow(q, reordered));
+      }
+    }
+    clearDrag();
   };
 
   const filteredSheetSteps = useMemo(() => {
@@ -419,7 +541,7 @@ export function ProcessFlowWorkspaceView({
             </span>
             <span>•</span>
             <span>
-              Click any step to inspect/edit labor, toggle <strong>Apply Labor</strong>, or switch <strong>VA / NVA</strong>.
+              <strong>Drag &amp; drop</strong> steps to reorder, click <strong>Duplicate</strong> for multi-pass operations, or click any step to edit labor / <strong>VA / NVA</strong>.
             </span>
           </div>
           <div className="flex items-center gap-2">
@@ -457,34 +579,86 @@ export function ProcessFlowWorkspaceView({
               </button>
             </div>
           ) : (
-            <div className="cyient-card p-4">
+            <div
+              className={`cyient-card p-4 transition ${
+                dragStepIndex !== null && dropTarget && 'end' in dropTarget
+                  ? 'ring-2 ring-dashed ring-[#009CA6] bg-[#E6F5F6]/30'
+                  : ''
+              }`}
+              onDragOver={(e) => {
+                e.preventDefault();
+                if (!dropTarget || !('end' in dropTarget)) {
+                  setDropTarget({ end: true });
+                }
+              }}
+              onDragLeave={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                  setDropTarget(null);
+                }
+              }}
+              onDrop={handleFlowEndDrop}
+            >
               <div className="flex flex-wrap items-stretch gap-y-3 gap-x-1.5">
                 {flow.map((step, idx) => {
                   const stage = getStageDef(step.stage);
                   const stepCalc = displayTier.steps.find((r) => r.stepId === step.id);
                   const isSelected = selectedStep?.id === step.id;
+                  const sameCount = typeCounts.get(step.typeId) ?? 1;
+                  const isDraggingThis = dragStepIndex === idx;
+                  const dropBefore =
+                    dropTarget &&
+                    'index' in dropTarget &&
+                    dropTarget.index === idx &&
+                    dropTarget.position === 'before';
+                  const dropAfter =
+                    dropTarget &&
+                    'index' in dropTarget &&
+                    dropTarget.index === idx &&
+                    dropTarget.position === 'after';
+
                   return (
-                    <div key={step.id} className="flex items-center gap-1.5">
+                    <div key={step.id} className="flex items-center gap-1.5 relative">
+                      {dropBefore && (
+                        <div
+                          className="absolute -left-1 top-1 bottom-1 w-1 rounded-full bg-[#009CA6] z-10 pointer-events-none"
+                          aria-hidden="true"
+                        />
+                      )}
                       <div
+                        draggable
+                        onDragStart={(e) => handleStepDragStart(e, idx)}
+                        onDragOver={(e) => handleCardDragOver(e, idx)}
+                        onDrop={(e) => handleCardDrop(e, idx)}
+                        onDragEnd={clearDrag}
                         onClick={() => setSelectedStepId(step.id)}
-                        className={`w-[178px] rounded-xl border border-t-4 ${stage.borderTop} p-2.5 cursor-pointer transition select-none flex flex-col justify-between ${
-                          isSelected
-                            ? 'ring-2 ring-[#009CA6] border-[#009CA6] bg-[#F4FBFB] shadow-sm'
-                            : step.applyLabor
-                              ? 'bg-white border-[#D1D5DB] hover:border-[#009CA6]'
-                              : 'bg-slate-50 border-dashed border-slate-300 opacity-70 hover:opacity-100'
+                        className={`w-[186px] rounded-xl border border-t-4 ${stage.borderTop} p-2.5 cursor-pointer transition select-none flex flex-col justify-between ${
+                          isDraggingThis
+                            ? 'opacity-40 scale-95 ring-2 ring-[#009CA6]'
+                            : isSelected
+                              ? 'ring-2 ring-[#009CA6] border-[#009CA6] bg-[#F4FBFB] shadow-sm'
+                              : step.applyLabor
+                                ? 'bg-white border-[#D1D5DB] hover:border-[#009CA6]'
+                                : 'bg-slate-50 border-dashed border-slate-300 opacity-70 hover:opacity-100'
                         }`}
                       >
-                        {/* Top row: OP # + reorder/delete */}
+                        {/* Top row: drag handle + OP # + reorder/duplicate/delete */}
                         <div className="flex items-center justify-between gap-1">
-                          <span className="font-mono text-[10px] font-bold px-1.5 py-0.2 rounded bg-slate-100 text-[#373A3D]">
-                            OP-{step.opNumber}
-                          </span>
+                          <div className="flex items-center gap-0.5 min-w-0">
+                            <GripVertical
+                              className="w-3.5 h-3.5 text-slate-400 shrink-0 cursor-grab active:cursor-grabbing"
+                              aria-label={`Drag OP-${step.opNumber} to reorder`}
+                            />
+                            <span className="font-mono text-[10px] font-bold px-1.5 py-0.2 rounded bg-slate-100 text-[#373A3D]">
+                              OP-{step.opNumber}
+                            </span>
+                          </div>
                           <div
-                            className="flex items-center gap-0.5"
+                            className="flex items-center gap-0.5 shrink-0"
                             onClick={(e) => e.stopPropagation()}
+                            onDragStart={(e) => e.stopPropagation()}
                           >
                             <button
+                              type="button"
                               disabled={idx === 0}
                               onClick={() => moveStep(idx, -1)}
                               className="p-0.5 text-slate-400 hover:text-[#373A3D] disabled:opacity-25 cursor-pointer"
@@ -493,6 +667,7 @@ export function ProcessFlowWorkspaceView({
                               <ChevronLeft className="w-3 h-3" />
                             </button>
                             <button
+                              type="button"
                               disabled={idx === flow.length - 1}
                               onClick={() => moveStep(idx, 1)}
                               className="p-0.5 text-slate-400 hover:text-[#373A3D] disabled:opacity-25 cursor-pointer"
@@ -501,6 +676,15 @@ export function ProcessFlowWorkspaceView({
                               <ChevronRight className="w-3 h-3" />
                             </button>
                             <button
+                              type="button"
+                              onClick={() => duplicateStep(step.id)}
+                              className="p-0.5 text-slate-400 hover:text-[#007377] cursor-pointer"
+                              title="Duplicate step (add independent pass)"
+                            >
+                              <Copy className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => removeStep(step.id)}
                               className="p-0.5 text-slate-400 hover:text-rose-600 cursor-pointer"
                               title="Remove step"
@@ -515,12 +699,21 @@ export function ProcessFlowWorkspaceView({
                           <div className="text-xs font-bold text-[#373A3D] leading-tight line-clamp-2">
                             {step.label}
                           </div>
-                          <div className="text-[9px] font-medium text-[#53565A] mt-0.5 flex items-center gap-1">
+                          <div className="text-[9px] font-medium text-[#53565A] mt-0.5 flex flex-wrap items-center gap-1">
                             <span>{stage.shortLabel}</span>
                             <span>•</span>
                             <span className="font-mono">
                               {step.calcMode === 'engine' ? 'Engine' : 'Manual'}
                             </span>
+                            {step.engineParams ? (
+                              <span className="px-1 py-0.1 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 font-bold text-[8px]">
+                                Indep.
+                              </span>
+                            ) : sameCount > 1 ? (
+                              <span className="px-1 py-0.1 rounded bg-slate-100 text-slate-600 border border-slate-200 font-semibold text-[8px]">
+                                Pass
+                              </span>
+                            ) : null}
                           </div>
                         </div>
 
@@ -576,6 +769,12 @@ export function ProcessFlowWorkspaceView({
                           )}
                         </div>
                       </div>
+                      {dropAfter && (
+                        <div
+                          className="absolute right-4 top-1 bottom-1 w-1 rounded-full bg-[#009CA6] z-10 pointer-events-none"
+                          aria-hidden="true"
+                        />
+                      )}
                       {idx < flow.length - 1 && (
                         <ArrowRight className="w-4 h-4 text-[#9CA3AF] shrink-0" />
                       )}
@@ -596,6 +795,7 @@ export function ProcessFlowWorkspaceView({
               standards={standards}
               onChangeQuote={onChange}
               onUpdateStep={(patch) => updateStep(selectedStep.id, patch)}
+              onDuplicateStep={() => duplicateStep(selectedStep.id)}
               onJumpToMechanical={onJumpToMechanical}
               numVal={numVal}
             />
@@ -630,7 +830,7 @@ export function ProcessFlowWorkspaceView({
               ))}
             </div>
             <span className="text-[11px] text-[#53565A]">
-              Edit inline below, or click any step name to open its detailed engine panel underneath.
+              <strong>Drag rows</strong> by handle to reorder, click Duplicate for another pass, or click any step name to inspect.
             </span>
           </div>
 
@@ -639,8 +839,8 @@ export function ProcessFlowWorkspaceView({
               <table className="w-full text-[11px] border-collapse min-w-[1180px]">
                 <thead>
                   <tr className="bg-[#373A3D] text-white text-[10px] font-bold uppercase tracking-wider">
-                    <th className="py-2.5 px-2 text-left sticky left-0 bg-[#373A3D] z-10 w-20">Op #</th>
-                    <th className="py-2.5 px-2 text-left sticky left-[76px] bg-[#373A3D] z-10 min-w-[190px]">
+                    <th className="py-2.5 px-2 text-left sticky left-0 bg-[#373A3D] z-10 w-24">Op #</th>
+                    <th className="py-2.5 px-2 text-left sticky left-[92px] bg-[#373A3D] z-10 min-w-[210px]">
                       Process Step
                     </th>
                     <th className="py-2.5 px-2 text-center">Labor?</th>
@@ -672,25 +872,50 @@ export function ProcessFlowWorkspaceView({
                       step.learningCurveOverride ??
                       primaryStepRes?.learningCurve ??
                       def.defaultLearningCurve;
+                    const isDraggingThis = dragStepIndex === realIdx;
+                    const dropBefore =
+                      dropTarget &&
+                      'index' in dropTarget &&
+                      dropTarget.index === realIdx &&
+                      dropTarget.position === 'before';
+                    const dropAfter =
+                      dropTarget &&
+                      'index' in dropTarget &&
+                      dropTarget.index === realIdx &&
+                      dropTarget.position === 'after';
 
                     return (
                       <tr
                         key={step.id}
+                        draggable
+                        onDragStart={(e) => handleStepDragStart(e, realIdx)}
+                        onDragOver={(e) => handleRowDragOver(e, realIdx)}
+                        onDrop={(e) => handleRowDrop(e, realIdx)}
+                        onDragEnd={clearDrag}
                         className={`${
-                          isSelected
-                            ? 'bg-[#E6F5F6]/60'
-                            : !step.applyLabor
-                              ? 'bg-slate-50/70 opacity-65'
-                              : 'hover:bg-[#F8FAFB]'
+                          isDraggingThis
+                            ? 'opacity-40 bg-[#E6F5F6]'
+                            : isSelected
+                              ? 'bg-[#E6F5F6]/60'
+                              : !step.applyLabor
+                                ? 'bg-slate-50/70 opacity-65'
+                                : 'hover:bg-[#F8FAFB]'
+                        } ${dropBefore ? 'border-t-2 border-t-[#009CA6]' : ''} ${
+                          dropAfter ? 'border-b-2 border-b-[#009CA6]' : ''
                         }`}
                       >
                         <td className="py-1.5 px-2 sticky left-0 bg-inherit z-10 border-r border-[#ECEEEF]">
                           <div className="flex items-center gap-1">
+                            <GripVertical
+                              className="w-3.5 h-3.5 text-slate-400 shrink-0 cursor-grab active:cursor-grabbing"
+                              aria-label={`Drag row OP-${step.opNumber}`}
+                            />
                             <span className="font-mono font-bold text-[#373A3D]">
                               {step.opNumber}
                             </span>
                             <div className="flex flex-col">
                               <button
+                                type="button"
                                 disabled={realIdx === 0}
                                 onClick={() => moveStep(realIdx, -1)}
                                 className="text-slate-400 hover:text-[#373A3D] disabled:opacity-20 cursor-pointer"
@@ -698,6 +923,7 @@ export function ProcessFlowWorkspaceView({
                                 <ChevronUp className="w-3 h-3" />
                               </button>
                               <button
+                                type="button"
                                 disabled={realIdx === flow.length - 1}
                                 onClick={() => moveStep(realIdx, 1)}
                                 className="text-slate-400 hover:text-[#373A3D] disabled:opacity-20 cursor-pointer"
@@ -707,16 +933,43 @@ export function ProcessFlowWorkspaceView({
                             </div>
                           </div>
                         </td>
-                        <td className="py-1.5 px-2 sticky left-[76px] bg-inherit z-10 border-r border-[#ECEEEF]">
-                          <button
-                            type="button"
-                            onClick={() => setSelectedStepId(step.id)}
-                            className="text-left font-bold text-[#007377] hover:underline cursor-pointer"
-                          >
-                            {step.label}
-                          </button>
-                          <div className="text-[9px] text-[#53565A]">
-                            {getStageDef(step.stage).shortLabel}
+                        <td className="py-1.5 px-2 sticky left-[92px] bg-inherit z-10 border-r border-[#ECEEEF]">
+                          <div className="flex items-start justify-between gap-1">
+                            <div className="min-w-0">
+                              <button
+                                type="button"
+                                onClick={() => setSelectedStepId(step.id)}
+                                className="text-left font-bold text-[#007377] hover:underline cursor-pointer"
+                              >
+                                {step.label}
+                              </button>
+                              <div className="text-[9px] text-[#53565A] flex items-center gap-1">
+                                <span>{getStageDef(step.stage).shortLabel}</span>
+                                {step.engineParams && (
+                                  <span className="px-1 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 font-bold text-[8px]">
+                                    Indep.
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-0.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => duplicateStep(step.id)}
+                                title="Duplicate step (add independent pass)"
+                                className="p-1 rounded text-slate-400 hover:text-[#007377] hover:bg-[#E6F5F6] cursor-pointer"
+                              >
+                                <Copy className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => removeStep(step.id)}
+                                title="Remove step"
+                                className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            </div>
                           </div>
                         </td>
                         <td className="py-1.5 px-2 text-center">
@@ -938,6 +1191,7 @@ export function ProcessFlowWorkspaceView({
               standards={standards}
               onChangeQuote={onChange}
               onUpdateStep={(patch) => updateStep(selectedStep.id, patch)}
+              onDuplicateStep={() => duplicateStep(selectedStep.id)}
               onJumpToMechanical={onJumpToMechanical}
               numVal={numVal}
             />
@@ -1134,6 +1388,7 @@ function StepInspectorPanel({
   standards,
   onChangeQuote,
   onUpdateStep,
+  onDuplicateStep,
   onJumpToMechanical,
   numVal,
 }: {
@@ -1144,6 +1399,7 @@ function StepInspectorPanel({
   standards: ProcessStandards;
   onChangeQuote: (updater: (q: QuoteRecord) => QuoteRecord) => void;
   onUpdateStep: (patch: Partial<ProcessStepInstance>) => void;
+  onDuplicateStep: () => void;
   onJumpToMechanical: () => void;
   numVal: (v: string) => number;
 }) {
@@ -1170,7 +1426,17 @@ function StepInspectorPanel({
           </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3 text-xs">
+        <div className="flex flex-wrap items-center gap-2.5 text-xs">
+          <button
+            type="button"
+            onClick={onDuplicateStep}
+            className="cyient-btn-secondary text-xs py-1.5 px-2.5"
+            title="Clone this step right after it with independent parameters"
+          >
+            <Copy className="w-3.5 h-3.5 text-[#009CA6]" />
+            Duplicate Step
+          </button>
+
           <label className="flex items-center gap-2 font-bold text-[#373A3D] cursor-pointer px-2.5 py-1.5 rounded-lg bg-[#F4F5F6] border border-[#E2E5E9]">
             <input
               type="checkbox"
@@ -1497,561 +1763,1231 @@ function EngineStepFields({
   onJumpToMechanical: () => void;
   numVal: (v: string) => number;
 }) {
-  switch (step.typeId) {
-    case 'smt':
+  const ep = step.engineParams;
+  const sameTypeSteps = quote.processFlow.filter((s) => s.typeId === step.typeId);
+  const sameTypeCount = sameTypeSteps.length;
+  const passIdx = Math.max(1, sameTypeSteps.findIndex((s) => s.id === step.id) + 1);
+  const isCodeCountStep =
+    step.typeId === 'inventory' ||
+    step.typeId === 'smt_kit' ||
+    step.typeId === 'th_kit' ||
+    step.typeId === 'mech_kit' ||
+    step.typeId === 'recv_cots' ||
+    step.typeId === 'recv_drawing';
+
+  const updateEp = (patch: Partial<ProcessStepEngineParams>) => {
+    onUpdateStep({ engineParams: { ...(ep ?? {}), ...patch } });
+  };
+
+  const makeIndependent = () => {
+    const snapshot = extractEngineParamsForStep(step, quote);
+    if (snapshot) {
+      onUpdateStep({ engineParams: snapshot });
+    }
+  };
+
+  const copyQuoteDefaults = () => {
+    const snapshot = extractEngineParamsForStep({ typeId: step.typeId }, quote);
+    if (snapshot) {
+      onUpdateStep({ engineParams: snapshot });
+    }
+  };
+
+  const showBanner = !isCodeCountStep && (Boolean(ep) || sameTypeCount > 1);
+
+  const renderBanner = () => {
+    if (!showBanner) return null;
+    if (ep) {
       return (
-        <div className="space-y-3">
-          <div className="flex items-center justify-between">
-            <span className="font-bold text-xs uppercase tracking-wider text-[#373A3D]">
-              SMT Line Parameters (Existing Rev 3.8.4 Engine)
-            </span>
-            <label className="flex items-center gap-1.5 text-xs font-semibold cursor-pointer">
+        <div className="mb-3 rounded-lg bg-indigo-50 border border-indigo-200 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <span className="font-semibold text-indigo-800">
+            Independent Pass Parameters (Pass {passIdx} of {sameTypeCount}) — edits here only affect OP-{step.opNumber}
+          </span>
+          <button
+            type="button"
+            onClick={copyQuoteDefaults}
+            className="px-2 py-0.5 rounded bg-white hover:bg-indigo-100 border border-indigo-300 text-indigo-800 font-semibold text-[10px] cursor-pointer"
+          >
+            Copy Quote Defaults
+          </button>
+        </div>
+      );
+    }
+    return (
+      <div className="mb-3 rounded-lg bg-slate-100 border border-slate-200 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+        <span className="font-medium text-slate-700">
+          Pass {passIdx} of {sameTypeCount} (Quote-linked — edits on independent passes won&apos;t affect this step)
+        </span>
+        <button
+          type="button"
+          onClick={makeIndependent}
+          className="px-2 py-0.5 rounded bg-white hover:bg-[#E6F5F6] border border-[#009CA6] text-[#007377] font-semibold text-[10px] cursor-pointer"
+        >
+          Make Independent
+        </button>
+      </div>
+    );
+  };
+
+  const renderFields = () => {
+    switch (step.typeId) {
+      case 'smt': {
+        const machineBuild = ep?.smtMachineBuild ?? quote.smt.machineBuild;
+        const codes = ep?.smtCodes ?? quote.smt.codes;
+        const parts = ep?.smtParts ?? quote.smt.parts;
+        const sides = ep?.smtSides ?? quote.smt.sides;
+        const complexity = ep?.smtComplexity ?? quote.smt.complexity;
+        const xrayParts = ep?.smtXrayParts ?? quote.smt.xrayParts;
+        const handSolder = ep?.smtHandSolder ?? quote.smt.handSolder;
+        const handSolderParts = ep?.smtHandSolderParts ?? quote.smt.handSolderParts;
+        const handSolderComplexity =
+          ep?.smtHandSolderComplexity ?? quote.smt.handSolderComplexity;
+
+        return (
+          <div className="space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="font-bold text-xs uppercase tracking-wider text-[#373A3D]">
+                SMT Line Parameters (Existing Rev 3.8.4 Engine)
+              </span>
+              <label className="flex items-center gap-1.5 text-xs font-semibold cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={machineBuild}
+                  onChange={(e) =>
+                    ep
+                      ? updateEp({ smtMachineBuild: e.target.checked })
+                      : onChangeQuote((q) => ({
+                          ...q,
+                          smt: { ...q.smt, machineBuild: e.target.checked },
+                        }))
+                  }
+                  className="accent-[#009CA6]"
+                />
+                Machine Build
+              </label>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div>
+                <label className="cyient-label">SMT Codes</label>
+                <input
+                  type="number"
+                  min={0}
+                  className="cyient-input font-mono text-xs"
+                  value={codes}
+                  onChange={(e) =>
+                    ep
+                      ? updateEp({ smtCodes: numVal(e.target.value) })
+                      : onChangeQuote((q) => ({
+                          ...q,
+                          smt: { ...q.smt, codes: numVal(e.target.value) },
+                        }))
+                  }
+                />
+              </div>
+              <div>
+                <label className="cyient-label">SMT Placements</label>
+                <input
+                  type="number"
+                  min={0}
+                  className="cyient-input font-mono text-xs"
+                  value={parts}
+                  onChange={(e) =>
+                    ep
+                      ? updateEp({ smtParts: numVal(e.target.value) })
+                      : onChangeQuote((q) => ({
+                          ...q,
+                          smt: { ...q.smt, parts: numVal(e.target.value) },
+                        }))
+                  }
+                />
+              </div>
+              <div>
+                <label className="cyient-label"># of Sides</label>
+                <select
+                  className="cyient-input text-xs"
+                  value={sides}
+                  onChange={(e) => {
+                    const v = Number(e.target.value) as 1 | 2;
+                    if (ep) updateEp({ smtSides: v });
+                    else onChangeQuote((q) => ({ ...q, smt: { ...q.smt, sides: v } }));
+                  }}
+                >
+                  <option value={1}>1 - Single Sided</option>
+                  <option value={2}>2 - Double Sided</option>
+                </select>
+              </div>
+              <div>
+                <label className="cyient-label">Complexity</label>
+                <ComplexitySelect
+                  value={complexity}
+                  onChange={(v) =>
+                    ep
+                      ? updateEp({ smtComplexity: v })
+                      : onChangeQuote((q) => ({ ...q, smt: { ...q.smt, complexity: v } }))
+                  }
+                />
+              </div>
+              <div>
+                <label className="cyient-label">X-Ray Parts</label>
+                <input
+                  type="number"
+                  min={0}
+                  className="cyient-input font-mono text-xs"
+                  value={xrayParts}
+                  onChange={(e) =>
+                    ep
+                      ? updateEp({ smtXrayParts: numVal(e.target.value) })
+                      : onChangeQuote((q) => ({
+                          ...q,
+                          smt: { ...q.smt, xrayParts: numVal(e.target.value) },
+                        }))
+                  }
+                />
+              </div>
+              <div className="flex items-end pb-1.5">
+                <label className="flex items-center gap-1.5 text-xs font-semibold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={handSolder}
+                    onChange={(e) =>
+                      ep
+                        ? updateEp({ smtHandSolder: e.target.checked })
+                        : onChangeQuote((q) => ({
+                            ...q,
+                            smt: { ...q.smt, handSolder: e.target.checked },
+                          }))
+                    }
+                    className="accent-[#009CA6]"
+                  />
+                  Hand Solder
+                </label>
+              </div>
+              {handSolder && (
+                <>
+                  <div>
+                    <label className="cyient-label">Hand Solder Parts</label>
+                    <input
+                      type="number"
+                      min={0}
+                      className="cyient-input font-mono text-xs"
+                      value={handSolderParts}
+                      onChange={(e) =>
+                        ep
+                          ? updateEp({ smtHandSolderParts: numVal(e.target.value) })
+                          : onChangeQuote((q) => ({
+                              ...q,
+                              smt: { ...q.smt, handSolderParts: numVal(e.target.value) },
+                            }))
+                      }
+                    />
+                  </div>
+                  <div>
+                    <label className="cyient-label">Hand Complexity</label>
+                    <ComplexitySelect
+                      value={handSolderComplexity}
+                      onChange={(v) =>
+                        ep
+                          ? updateEp({ smtHandSolderComplexity: v })
+                          : onChangeQuote((q) => ({
+                              ...q,
+                              smt: { ...q.smt, handSolderComplexity: v },
+                            }))
+                      }
+                    />
+                  </div>
+                </>
+              )}
+            </div>
+            {stepResult?.subDetails && stepResult.subDetails.length > 0 && (
+              <div className="pt-2 border-t border-[#E2E5E9]">
+                <div className="text-[10px] font-bold uppercase text-[#53565A] mb-1.5">
+                  SMT Sub-Operation Breakdown
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+                  {stepResult.subDetails.map((sub) => (
+                    <div
+                      key={sub.label}
+                      className="bg-white border border-[#E2E5E9] rounded px-2 py-1 flex justify-between gap-1 font-mono"
+                    >
+                      <span className="font-sans text-[#53565A] truncate">{sub.label}</span>
+                      <span className="font-semibold text-[#007377]">
+                        {fmtNumber(sub.secPerUnit, 1)}s
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      }
+
+      case 'th_insertion_bw': {
+        const bwCodes = ep?.bwCodes ?? quote.thruHole.bwCodes;
+        const bwComponents = ep?.bwComponents ?? quote.thruHole.bwComponents;
+        const bwSides = ep?.bwSides ?? quote.thruHole.bwSides;
+        const bwComplexity = ep?.bwComplexity ?? quote.thruHole.bwComplexity;
+
+        return (
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div>
+              <label className="cyient-label">TH B/W Codes</label>
+              <input
+                type="number"
+                min={0}
+                className="cyient-input font-mono text-xs"
+                value={bwCodes}
+                onChange={(e) =>
+                  ep
+                    ? updateEp({ bwCodes: numVal(e.target.value) })
+                    : onChangeQuote((q) => ({
+                        ...q,
+                        thruHole: { ...q.thruHole, bwAssembly: true, bwCodes: numVal(e.target.value) },
+                      }))
+                }
+              />
+            </div>
+            <div>
+              <label className="cyient-label">TH B/W Components</label>
+              <input
+                type="number"
+                min={0}
+                className="cyient-input font-mono text-xs"
+                value={bwComponents}
+                onChange={(e) =>
+                  ep
+                    ? updateEp({ bwComponents: numVal(e.target.value) })
+                    : onChangeQuote((q) => ({
+                        ...q,
+                        thruHole: {
+                          ...q.thruHole,
+                          bwAssembly: true,
+                          bwComponents: numVal(e.target.value),
+                        },
+                      }))
+                }
+              />
+            </div>
+            <div>
+              <label className="cyient-label">B/W Sides</label>
+              <select
+                className="cyient-input text-xs"
+                value={bwSides}
+                onChange={(e) => {
+                  const v = Number(e.target.value) as 1 | 2;
+                  if (ep) updateEp({ bwSides: v });
+                  else onChangeQuote((q) => ({ ...q, thruHole: { ...q.thruHole, bwSides: v } }));
+                }}
+              >
+                <option value={1}>1 Side</option>
+                <option value={2}>2 Sides</option>
+              </select>
+            </div>
+            <div>
+              <label className="cyient-label">B/W Complexity</label>
+              <ComplexitySelect
+                value={bwComplexity}
+                onChange={(v) =>
+                  ep
+                    ? updateEp({ bwComplexity: v })
+                    : onChangeQuote((q) => ({ ...q, thruHole: { ...q.thruHole, bwComplexity: v } }))
+                }
+              />
+            </div>
+          </div>
+        );
+      }
+
+      case 'comp_prep': {
+        const preppedCodes = ep?.preppedCodes ?? quote.thruHole.preppedCodes;
+        const preppedPartsPer = ep?.preppedPartsPer ?? quote.thruHole.preppedPartsPer;
+        const preppedMilSpecPartsPer =
+          ep?.preppedMilSpecPartsPer ?? quote.thruHole.preppedMilSpecPartsPer;
+
+        return (
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="cyient-label">Prepped Codes</label>
+              <input
+                type="number"
+                min={0}
+                className="cyient-input font-mono text-xs"
+                value={preppedCodes}
+                onChange={(e) =>
+                  ep
+                    ? updateEp({ preppedCodes: numVal(e.target.value) })
+                    : onChangeQuote((q) => ({
+                        ...q,
+                        thruHole: {
+                          ...q.thruHole,
+                          preppedPartsKitting: true,
+                          preppedCodes: numVal(e.target.value),
+                        },
+                      }))
+                }
+              />
+            </div>
+            <div>
+              <label className="cyient-label">Prepped Parts / Unit</label>
+              <input
+                type="number"
+                min={0}
+                className="cyient-input font-mono text-xs"
+                value={preppedPartsPer}
+                onChange={(e) =>
+                  ep
+                    ? updateEp({ preppedPartsPer: numVal(e.target.value) })
+                    : onChangeQuote((q) => ({
+                        ...q,
+                        thruHole: {
+                          ...q.thruHole,
+                          preppedPartsKitting: true,
+                          preppedPartsPer: numVal(e.target.value),
+                        },
+                      }))
+                }
+              />
+            </div>
+            <div>
+              <label className="cyient-label">Mil-Spec Prepped Parts / Unit</label>
+              <input
+                type="number"
+                min={0}
+                className="cyient-input font-mono text-xs"
+                value={preppedMilSpecPartsPer}
+                onChange={(e) =>
+                  ep
+                    ? updateEp({ preppedMilSpecPartsPer: numVal(e.target.value) })
+                    : onChangeQuote((q) => ({
+                        ...q,
+                        thruHole: {
+                          ...q.thruHole,
+                          preppedPartsKitting: true,
+                          preppedMilSpecPartsPer: numVal(e.target.value),
+                        },
+                      }))
+                }
+              />
+            </div>
+          </div>
+        );
+      }
+
+      case 'wave': {
+        const waveSides = ep?.waveSides ?? quote.waveSs.waveSides;
+        const waveFixtures = ep?.waveFixtures ?? quote.waveSs.waveFixtures;
+
+        return (
+          <div className="flex flex-wrap items-center gap-4">
+            <div className="w-40">
+              <label className="cyient-label">Wave Sides</label>
+              <select
+                className="cyient-input text-xs"
+                value={waveSides}
+                onChange={(e) => {
+                  const v = Number(e.target.value) as 1 | 2;
+                  if (ep) updateEp({ waveSides: v });
+                  else
+                    onChangeQuote((q) => ({
+                      ...q,
+                      waveSs: { ...q.waveSs, wave: true, waveSides: v },
+                    }));
+                }}
+              >
+                <option value={1}>1 Side</option>
+                <option value={2}>2 Sides</option>
+              </select>
+            </div>
+            <label className="flex items-center gap-2 text-xs font-semibold mt-4 cursor-pointer">
               <input
                 type="checkbox"
-                checked={quote.smt.machineBuild}
+                checked={waveFixtures}
                 onChange={(e) =>
-                  onChangeQuote((q) => ({
-                    ...q,
-                    smt: { ...q.smt, machineBuild: e.target.checked },
-                  }))
+                  ep
+                    ? updateEp({ waveFixtures: e.target.checked })
+                    : onChangeQuote((q) => ({
+                        ...q,
+                        waveSs: { ...q.waveSs, waveFixtures: e.target.checked },
+                      }))
                 }
                 className="accent-[#009CA6]"
               />
-              Machine Build
+              Wave Carrier Fixtures Required
             </label>
           </div>
+        );
+      }
+
+      case 'selective_solder': {
+        const ssSides = ep?.ssSides ?? quote.waveSs.ssSides;
+        const ssParts = ep?.ssParts ?? quote.waveSs.ssParts;
+        const ssPinsToSolder = ep?.ssPinsToSolder ?? quote.waveSs.ssPinsToSolder;
+        const ssComplexity = ep?.ssComplexity ?? quote.waveSs.ssComplexity;
+
+        return (
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <div>
-              <label className="cyient-label">SMT Codes</label>
-              <input
-                type="number"
-                min={0}
-                className="cyient-input font-mono text-xs"
-                value={quote.smt.codes}
-                onChange={(e) =>
-                  onChangeQuote((q) => ({
-                    ...q,
-                    smt: { ...q.smt, codes: numVal(e.target.value) },
-                  }))
-                }
-              />
-            </div>
-            <div>
-              <label className="cyient-label">SMT Placements</label>
-              <input
-                type="number"
-                min={0}
-                className="cyient-input font-mono text-xs"
-                value={quote.smt.parts}
-                onChange={(e) =>
-                  onChangeQuote((q) => ({
-                    ...q,
-                    smt: { ...q.smt, parts: numVal(e.target.value) },
-                  }))
-                }
-              />
-            </div>
-            <div>
-              <label className="cyient-label"># of Sides</label>
+              <label className="cyient-label">SS Sides</label>
               <select
                 className="cyient-input text-xs"
-                value={quote.smt.sides}
-                onChange={(e) =>
-                  onChangeQuote((q) => ({
-                    ...q,
-                    smt: { ...q.smt, sides: Number(e.target.value) as 1 | 2 },
-                  }))
-                }
+                value={ssSides}
+                onChange={(e) => {
+                  const v = Number(e.target.value) as 1 | 2;
+                  if (ep) updateEp({ ssSides: v });
+                  else
+                    onChangeQuote((q) => ({
+                      ...q,
+                      waveSs: { ...q.waveSs, selectiveSolder: true, ssSides: v },
+                    }));
+                }}
               >
-                <option value={1}>1 - Single Sided</option>
-                <option value={2}>2 - Double Sided</option>
+                <option value={1}>1 Side</option>
+                <option value={2}>2 Sides</option>
               </select>
+            </div>
+            <div>
+              <label className="cyient-label">SS Parts</label>
+              <input
+                type="number"
+                min={0}
+                className="cyient-input font-mono text-xs"
+                value={ssParts}
+                onChange={(e) =>
+                  ep
+                    ? updateEp({ ssParts: numVal(e.target.value) })
+                    : onChangeQuote((q) => ({
+                        ...q,
+                        waveSs: {
+                          ...q.waveSs,
+                          selectiveSolder: true,
+                          ssParts: numVal(e.target.value),
+                        },
+                      }))
+                }
+              />
+            </div>
+            <div>
+              <label className="cyient-label">SS Pins to Solder</label>
+              <input
+                type="number"
+                min={0}
+                className="cyient-input font-mono text-xs"
+                value={ssPinsToSolder}
+                onChange={(e) =>
+                  ep
+                    ? updateEp({ ssPinsToSolder: numVal(e.target.value) })
+                    : onChangeQuote((q) => ({
+                        ...q,
+                        waveSs: {
+                          ...q.waveSs,
+                          selectiveSolder: true,
+                          ssPinsToSolder: numVal(e.target.value),
+                        },
+                      }))
+                }
+              />
+            </div>
+            <div>
+              <label className="cyient-label">SS Complexity</label>
+              <ComplexitySelect
+                value={ssComplexity}
+                onChange={(v) =>
+                  ep
+                    ? updateEp({ ssComplexity: v })
+                    : onChangeQuote((q) => ({ ...q, waveSs: { ...q.waveSs, ssComplexity: v } }))
+                }
+              />
+            </div>
+          </div>
+        );
+      }
+
+      case 'after_wave': {
+        const trim = ep?.awTrimTouchUpParts ?? quote.aw.trimTouchUpParts;
+        const hand = ep?.awHandSolderParts ?? quote.aw.handSolderParts;
+        const install = ep?.awInstallParts ?? quote.aw.installParts;
+        const addSec = ep?.awAdditionalSecPerUnit ?? quote.aw.additionalSecPerUnit;
+        const awComplexity = ep?.awComplexity ?? quote.aw.complexity;
+
+        return (
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+            <div>
+              <label className="cyient-label">Trim / Touch-Up</label>
+              <input
+                type="number"
+                min={0}
+                className="cyient-input font-mono text-xs"
+                value={trim}
+                onChange={(e) =>
+                  ep
+                    ? updateEp({ awTrimTouchUpParts: numVal(e.target.value) })
+                    : onChangeQuote((q) => ({
+                        ...q,
+                        aw: { ...q.aw, enabled: true, trimTouchUpParts: numVal(e.target.value) },
+                      }))
+                }
+              />
+            </div>
+            <div>
+              <label className="cyient-label">Hand Solder Parts</label>
+              <input
+                type="number"
+                min={0}
+                className="cyient-input font-mono text-xs"
+                value={hand}
+                onChange={(e) =>
+                  ep
+                    ? updateEp({ awHandSolderParts: numVal(e.target.value) })
+                    : onChangeQuote((q) => ({
+                        ...q,
+                        aw: { ...q.aw, enabled: true, handSolderParts: numVal(e.target.value) },
+                      }))
+                }
+              />
+            </div>
+            <div>
+              <label className="cyient-label">Install Parts</label>
+              <input
+                type="number"
+                min={0}
+                className="cyient-input font-mono text-xs"
+                value={install}
+                onChange={(e) =>
+                  ep
+                    ? updateEp({ awInstallParts: numVal(e.target.value) })
+                    : onChangeQuote((q) => ({
+                        ...q,
+                        aw: { ...q.aw, enabled: true, installParts: numVal(e.target.value) },
+                      }))
+                }
+              />
+            </div>
+            <div>
+              <label className="cyient-label">Add. Sec / Unit</label>
+              <input
+                type="number"
+                min={0}
+                className="cyient-input font-mono text-xs"
+                value={addSec}
+                onChange={(e) =>
+                  ep
+                    ? updateEp({ awAdditionalSecPerUnit: numVal(e.target.value) })
+                    : onChangeQuote((q) => ({
+                        ...q,
+                        aw: { ...q.aw, additionalSecPerUnit: numVal(e.target.value) },
+                      }))
+                }
+              />
             </div>
             <div>
               <label className="cyient-label">Complexity</label>
               <ComplexitySelect
-                value={quote.smt.complexity}
+                value={awComplexity}
                 onChange={(v) =>
-                  onChangeQuote((q) => ({ ...q, smt: { ...q.smt, complexity: v } }))
+                  ep
+                    ? updateEp({ awComplexity: v })
+                    : onChangeQuote((q) => ({ ...q, aw: { ...q.aw, complexity: v } }))
                 }
               />
             </div>
+          </div>
+        );
+      }
+
+      case 'secondary_ops': {
+        const conformalCoating = ep?.conformalCoating ?? quote.finalAssembly.conformalCoating;
+        const coatingMaterial = ep?.coatingMaterial ?? quote.finalAssembly.coatingMaterial;
+        const coatingSides = ep?.coatingSides ?? quote.finalAssembly.coatingSides;
+        const maskedAreas = ep?.maskedAreas ?? quote.finalAssembly.maskedAreas;
+
+        return (
+          <div className="space-y-3">
+            <label className="flex items-center gap-2 text-xs font-semibold cursor-pointer">
+              <input
+                type="checkbox"
+                checked={conformalCoating}
+                onChange={(e) =>
+                  ep
+                    ? updateEp({ conformalCoating: e.target.checked })
+                    : onChangeQuote((q) => ({
+                        ...q,
+                        finalAssembly: { ...q.finalAssembly, conformalCoating: e.target.checked },
+                      }))
+                }
+                className="accent-[#009CA6]"
+              />
+              Include Conformal Coating (Existing CC Engine)
+            </label>
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+              <div>
+                <label className="cyient-label">Coating Material</label>
+                <select
+                  className="cyient-input text-xs"
+                  value={coatingMaterial}
+                  onChange={(e) => {
+                    const v = e.target.value as CoatingMaterial;
+                    if (ep) updateEp({ coatingMaterial: v });
+                    else
+                      onChangeQuote((q) => ({
+                        ...q,
+                        finalAssembly: { ...q.finalAssembly, coatingMaterial: v },
+                      }));
+                  }}
+                >
+                  {(['AR', 'ER', 'SR', 'UR'] as CoatingMaterial[]).map((m) => (
+                    <option key={m} value={m}>
+                      {m} ({standards.coatingFactors[m]}x)
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="cyient-label">Sides</label>
+                <select
+                  className="cyient-input text-xs"
+                  value={coatingSides}
+                  onChange={(e) => {
+                    const v = Number(e.target.value) as 1 | 2;
+                    if (ep) updateEp({ coatingSides: v });
+                    else
+                      onChangeQuote((q) => ({
+                        ...q,
+                        finalAssembly: { ...q.finalAssembly, coatingSides: v },
+                      }));
+                  }}
+                >
+                  <option value={1}>1</option>
+                  <option value={2}>2</option>
+                </select>
+              </div>
+              <div>
+                <label className="cyient-label">Masked Areas</label>
+                <input
+                  type="number"
+                  min={0}
+                  className="cyient-input font-mono text-xs"
+                  value={maskedAreas}
+                  onChange={(e) =>
+                    ep
+                      ? updateEp({ maskedAreas: numVal(e.target.value) })
+                      : onChangeQuote((q) => ({
+                          ...q,
+                          finalAssembly: { ...q.finalAssembly, maskedAreas: numVal(e.target.value) },
+                        }))
+                  }
+                />
+              </div>
+              <div>
+                <label className="cyient-label">Extra Setup (m/kit)</label>
+                <input
+                  type="number"
+                  min={0}
+                  className="cyient-input font-mono text-xs"
+                  value={step.setupMinPerLot}
+                  onChange={(e) => onUpdateStep({ setupMinPerLot: numVal(e.target.value) })}
+                />
+              </div>
+              <div>
+                <label className="cyient-label">Extra Run (s/unit)</label>
+                <input
+                  type="number"
+                  min={0}
+                  className="cyient-input font-mono text-xs"
+                  value={step.runSecPerUnit}
+                  onChange={(e) => onUpdateStep({ runSecPerUnit: numVal(e.target.value) })}
+                />
+              </div>
+            </div>
+          </div>
+        );
+      }
+
+      case 'depanel_router': {
+        const tabs = ep?.routeTabs ?? quote.totalRouteTabs;
+        return (
+          <div className="max-w-xs space-y-1.5">
+            <label className="cyient-label">
+              {ep ? 'Route Tabs (this pass)' : 'Total Route Tabs (from Step 1 Geometry)'}
+            </label>
+            <input
+              type="number"
+              min={0}
+              className="cyient-input font-mono text-xs"
+              value={tabs}
+              onChange={(e) =>
+                ep
+                  ? updateEp({ routeTabs: numVal(e.target.value) })
+                  : onChangeQuote((q) => ({ ...q, totalRouteTabs: numVal(e.target.value) }))
+              }
+            />
+            <p className="text-[11px] text-[#53565A]">
+              Standard: {standards.baseTimes.routeDepanelSec} sec / route tab.
+            </p>
+          </div>
+        );
+      }
+
+      case 'depanel_vscore': {
+        const rails = ep?.rails ?? quote.totalRails;
+        return (
+          <div className="max-w-xs space-y-1.5">
+            <label className="cyient-label">
+              {ep ? 'Rails (this pass)' : 'Total Rails (from Step 1 Geometry)'}
+            </label>
+            <input
+              type="number"
+              min={0}
+              className="cyient-input font-mono text-xs"
+              value={rails}
+              onChange={(e) =>
+                ep
+                  ? updateEp({ rails: numVal(e.target.value) })
+                  : onChangeQuote((q) => ({ ...q, totalRails: numVal(e.target.value) }))
+              }
+            />
+            <p className="text-[11px] text-[#53565A]">
+              Standard: {standards.baseTimes.railDepanelSec} sec / rail.
+            </p>
+          </div>
+        );
+      }
+
+      case 'wash_machine': {
+        const washComplexity = ep?.washComplexity ?? quote.wash.complexity;
+        return (
+          <div className="grid grid-cols-2 gap-3 max-w-md">
             <div>
-              <label className="cyient-label">X-Ray Parts</label>
+              <label className="cyient-label">Wash Complexity</label>
+              <ComplexitySelect
+                value={washComplexity}
+                onChange={(v) =>
+                  ep
+                    ? updateEp({ washComplexity: v })
+                    : onChangeQuote((q) => ({ ...q, wash: { ...q.wash, complexity: v } }))
+                }
+              />
+            </div>
+            <div className="flex flex-col justify-end text-xs text-[#53565A] pb-1">
+              <span>
+                Basket Capacity:{' '}
+                <strong className="font-mono text-[#007377]">
+                  {flowCalc.maxBoardsPerWashBasket} boards
+                </strong>
+              </span>
+            </div>
+          </div>
+        );
+      }
+
+      case 'wash_manual': {
+        const addManual = ep?.additionalManualWashSec ?? quote.wash.additionalManualSec;
+        return (
+          <div className="grid grid-cols-2 gap-3 max-w-md">
+            <div>
+              <label className="cyient-label">Add. Manual Wash (sec / unit)</label>
               <input
                 type="number"
                 min={0}
                 className="cyient-input font-mono text-xs"
-                value={quote.smt.xrayParts}
+                value={addManual}
                 onChange={(e) =>
-                  onChangeQuote((q) => ({
-                    ...q,
-                    smt: { ...q.smt, xrayParts: numVal(e.target.value) },
-                  }))
+                  ep
+                    ? updateEp({ additionalManualWashSec: numVal(e.target.value) })
+                    : onChangeQuote((q) => ({
+                        ...q,
+                        wash: { ...q.wash, additionalManualSec: numVal(e.target.value) },
+                      }))
                 }
               />
             </div>
-            <div className="flex items-end pb-1.5">
-              <label className="flex items-center gap-1.5 text-xs font-semibold cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={quote.smt.handSolder}
-                  onChange={(e) =>
-                    onChangeQuote((q) => ({
-                      ...q,
-                      smt: { ...q.smt, handSolder: e.target.checked },
-                    }))
-                  }
-                  className="accent-[#009CA6]"
-                />
-                Hand Solder
-              </label>
+            <div className="flex flex-col justify-end text-xs text-[#53565A] pb-1">
+              <span>
+                Board Area:{' '}
+                <strong className="font-mono">{fmtNumber(flowCalc.boardAreaMm2, 0)} mm²</strong>
+              </span>
             </div>
-            {quote.smt.handSolder && (
-              <>
-                <div>
-                  <label className="cyient-label">Hand Solder Parts</label>
-                  <input
-                    type="number"
-                    min={0}
-                    className="cyient-input font-mono text-xs"
-                    value={quote.smt.handSolderParts}
-                    onChange={(e) =>
-                      onChangeQuote((q) => ({
+          </div>
+        );
+      }
+
+      case 'labeling': {
+        const labels = ep?.labels ?? quote.finalAssembly.labels;
+        return (
+          <div className="max-w-xs space-y-1.5">
+            <label className="cyient-label"># of Labels per Unit</label>
+            <input
+              type="number"
+              min={0}
+              className="cyient-input font-mono text-xs"
+              value={labels}
+              onChange={(e) =>
+                ep
+                  ? updateEp({ labels: numVal(e.target.value) })
+                  : onChangeQuote((q) => ({
+                      ...q,
+                      finalAssembly: { ...q.finalAssembly, labels: numVal(e.target.value) },
+                    }))
+              }
+            />
+            <p className="text-[11px] text-[#53565A]">
+              Standard: {standards.baseTimes.labelSec} sec / label.
+            </p>
+          </div>
+        );
+      }
+
+      case 'packaging': {
+        const addPack = ep?.additionalPackOutSec ?? quote.finalAssembly.additionalPackOutSec;
+        return (
+          <div className="max-w-xs space-y-1.5">
+            <label className="cyient-label">Additional Pack-Out (sec / unit)</label>
+            <input
+              type="number"
+              min={0}
+              className="cyient-input font-mono text-xs"
+              value={addPack}
+              onChange={(e) =>
+                ep
+                  ? updateEp({ additionalPackOutSec: numVal(e.target.value) })
+                  : onChangeQuote((q) => ({
+                      ...q,
+                      finalAssembly: {
+                        ...q.finalAssembly,
+                        packOut: true,
+                        additionalPackOutSec: numVal(e.target.value),
+                      },
+                    }))
+              }
+            />
+            <p className="text-[11px] text-[#53565A]">
+              Base Packaging: {standards.baseTimes.packagingSec} sec / unit.
+            </p>
+          </div>
+        );
+      }
+
+      case 'test_ict': {
+        const ictTimeMin = ep?.ictTimeMin ?? quote.test.ictTimeMin ?? quote.test.totalTestTimeMin;
+        const testComplexity = ep?.testComplexity ?? quote.test.complexity;
+        return (
+          <div className="grid grid-cols-2 gap-3 max-w-md">
+            <div>
+              <label className="cyient-label">ICT Test Time (min / unit)</label>
+              <input
+                type="number"
+                min={0}
+                step={0.1}
+                className="cyient-input font-mono text-xs"
+                value={ictTimeMin}
+                onChange={(e) =>
+                  ep
+                    ? updateEp({ ictTimeMin: numVal(e.target.value) })
+                    : onChangeQuote((q) => ({
                         ...q,
-                        smt: { ...q.smt, handSolderParts: numVal(e.target.value) },
+                        test: { ...q.test, enabled: true, ictTimeMin: numVal(e.target.value) },
                       }))
-                    }
-                  />
-                </div>
-                <div>
-                  <label className="cyient-label">Hand Complexity</label>
-                  <ComplexitySelect
-                    value={quote.smt.handSolderComplexity}
-                    onChange={(v) =>
-                      onChangeQuote((q) => ({
+                }
+              />
+            </div>
+            <div>
+              <label className="cyient-label">Test Complexity</label>
+              <ComplexitySelect
+                value={testComplexity}
+                onChange={(v) =>
+                  ep
+                    ? updateEp({ testComplexity: v })
+                    : onChangeQuote((q) => ({ ...q, test: { ...q.test, complexity: v } }))
+                }
+              />
+            </div>
+          </div>
+        );
+      }
+
+      case 'test_fct': {
+        const fctTimeMin = ep?.fctTimeMin ?? quote.test.fctTimeMin ?? quote.test.totalTestTimeMin;
+        const testComplexity = ep?.testComplexity ?? quote.test.complexity;
+        return (
+          <div className="grid grid-cols-2 gap-3 max-w-md">
+            <div>
+              <label className="cyient-label">FCT Test Time (min / unit)</label>
+              <input
+                type="number"
+                min={0}
+                step={0.1}
+                className="cyient-input font-mono text-xs"
+                value={fctTimeMin}
+                onChange={(e) =>
+                  ep
+                    ? updateEp({ fctTimeMin: numVal(e.target.value) })
+                    : onChangeQuote((q) => ({
                         ...q,
-                        smt: { ...q.smt, handSolderComplexity: v },
+                        test: { ...q.test, enabled: true, fctTimeMin: numVal(e.target.value) },
                       }))
-                    }
-                  />
+                }
+              />
+            </div>
+            <div>
+              <label className="cyient-label">Test Complexity</label>
+              <ComplexitySelect
+                value={testComplexity}
+                onChange={(v) =>
+                  ep
+                    ? updateEp({ testComplexity: v })
+                    : onChangeQuote((q) => ({ ...q, test: { ...q.test, complexity: v } }))
+                }
+              />
+            </div>
+          </div>
+        );
+      }
+
+      case 'test_fpt': {
+        const fpNets = ep?.fpNets ?? quote.test.fpNets;
+        const fpAdd = ep?.fpTestTimeAddSec ?? quote.test.fpTestTimeAddSec;
+        const fpComplexity = ep?.fpComplexity ?? quote.test.fpComplexity;
+        return (
+          <div className="grid grid-cols-3 gap-3 max-w-lg">
+            <div>
+              <label className="cyient-label">Net Count</label>
+              <input
+                type="number"
+                min={0}
+                className="cyient-input font-mono text-xs"
+                value={fpNets}
+                onChange={(e) =>
+                  ep
+                    ? updateEp({ fpNets: numVal(e.target.value) })
+                    : onChangeQuote((q) => ({
+                        ...q,
+                        test: { ...q.test, flyingProbe: true, fpNets: numVal(e.target.value) },
+                      }))
+                }
+              />
+            </div>
+            <div>
+              <label className="cyient-label">Add. Sec / Unit</label>
+              <input
+                type="number"
+                min={0}
+                className="cyient-input font-mono text-xs"
+                value={fpAdd}
+                onChange={(e) =>
+                  ep
+                    ? updateEp({ fpTestTimeAddSec: numVal(e.target.value) })
+                    : onChangeQuote((q) => ({
+                        ...q,
+                        test: { ...q.test, fpTestTimeAddSec: numVal(e.target.value) },
+                      }))
+                }
+              />
+            </div>
+            <div>
+              <label className="cyient-label">FP Complexity</label>
+              <ComplexitySelect
+                value={fpComplexity}
+                onChange={(v) =>
+                  ep
+                    ? updateEp({ fpComplexity: v })
+                    : onChangeQuote((q) => ({ ...q, test: { ...q.test, fpComplexity: v } }))
+                }
+              />
+            </div>
+          </div>
+        );
+      }
+
+      case 'test_programming': {
+        const progMin = ep?.programTimeMin ?? quote.test.programTimeMin;
+        return (
+          <div className="max-w-xs space-y-1.5">
+            <label className="cyient-label">Programming Time (min / unit)</label>
+            <input
+              type="number"
+              min={0}
+              step={0.1}
+              className="cyient-input font-mono text-xs"
+              value={progMin}
+              onChange={(e) =>
+                ep
+                  ? updateEp({ programTimeMin: numVal(e.target.value) })
+                  : onChangeQuote((q) => ({
+                      ...q,
+                      test: { ...q.test, programming: true, programTimeMin: numVal(e.target.value) },
+                    }))
+              }
+            />
+          </div>
+        );
+      }
+
+      case 'mech_assembly': {
+        const selectedLevelId = ep?.mechLevelId ?? 'ALL';
+        const matchedLevel =
+          selectedLevelId !== 'ALL'
+            ? flowCalc.mechanicalLevels.find((l) => l.levelId === selectedLevelId)
+            : null;
+        const runMin = matchedLevel
+          ? matchedLevel.runMinPerTopUnit
+          : flowCalc.mechanicalTotalRunMinPerTopUnit;
+        const setupMin = matchedLevel
+          ? matchedLevel.setupMinPerTopLot
+          : flowCalc.mechanicalTotalSetupMinPerTopLot;
+
+        return (
+          <div className="rounded-lg bg-[#E6F5F6] border border-[#99E0E5] p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="space-y-1">
+                <div className="flex items-center gap-1.5 text-xs font-bold text-[#007377]">
+                  <Wrench className="w-4 h-4" />
+                  Multi-Level Mechanical / Box Build (Auto-Linked)
                 </div>
-              </>
+                <div className="text-xs text-[#373A3D]">
+                  Run: <strong className="font-mono">{fmtNumber(runMin, 2)} min/top unit</strong>{' '}
+                  • Lot Setup: <strong className="font-mono">{fmtNumber(setupMin, 1)} min/kit</strong>{' '}
+                  •{' '}
+                  {matchedLevel
+                    ? `Scoped to "${matchedLevel.name}"`
+                    : `${quote.mechanical.levels.reduce((s, l) => s + l.items.length, 0)} operations across ${quote.mechanical.levels.length} levels.`}
+                </div>
+              </div>
+              <button onClick={onJumpToMechanical} className="cyient-btn-primary text-xs">
+                Open Mechanical Builder <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            {quote.mechanical.levels.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#99E0E5]/70 text-xs">
+                <label className="font-semibold text-[#007377]">Level Scope for OP-{step.opNumber}:</label>
+                <select
+                  className="cyient-input text-xs py-1 w-64"
+                  value={selectedLevelId}
+                  onChange={(e) => updateEp({ mechLevelId: e.target.value })}
+                >
+                  <option value="ALL">All Mechanical Levels (Combined)</option>
+                  {quote.mechanical.levels.map((lvl) => (
+                    <option key={lvl.id} value={lvl.id}>
+                      {lvl.name} ({lvl.items.length} ops)
+                    </option>
+                  ))}
+                </select>
+              </div>
             )}
           </div>
-          {stepResult?.subDetails && stepResult.subDetails.length > 0 && (
-            <div className="pt-2 border-t border-[#E2E5E9]">
-              <div className="text-[10px] font-bold uppercase text-[#53565A] mb-1.5">
-                SMT Sub-Operation Breakdown
-              </div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
-                {stepResult.subDetails.map((sub) => (
-                  <div
-                    key={sub.label}
-                    className="bg-white border border-[#E2E5E9] rounded px-2 py-1 flex justify-between gap-1 font-mono"
-                  >
-                    <span className="font-sans text-[#53565A] truncate">{sub.label}</span>
-                    <span className="font-semibold text-[#007377]">
-                      {fmtNumber(sub.secPerUnit, 1)}s
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
-      );
+        );
+      }
 
-    case 'th_insertion_bw':
-      return (
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          <div>
-            <label className="cyient-label">TH B/W Codes</label>
-            <input
-              type="number"
-              min={0}
-              className="cyient-input font-mono text-xs"
-              value={quote.thruHole.bwCodes}
-              onChange={(e) =>
-                onChangeQuote((q) => ({
-                  ...q,
-                  thruHole: { ...q.thruHole, bwAssembly: true, bwCodes: numVal(e.target.value) },
-                }))
-              }
-            />
-          </div>
-          <div>
-            <label className="cyient-label">TH B/W Components</label>
-            <input
-              type="number"
-              min={0}
-              className="cyient-input font-mono text-xs"
-              value={quote.thruHole.bwComponents}
-              onChange={(e) =>
-                onChangeQuote((q) => ({
-                  ...q,
-                  thruHole: {
-                    ...q.thruHole,
-                    bwAssembly: true,
-                    bwComponents: numVal(e.target.value),
-                  },
-                }))
-              }
-            />
-          </div>
-          <div>
-            <label className="cyient-label">B/W Sides</label>
-            <select
-              className="cyient-input text-xs"
-              value={quote.thruHole.bwSides}
-              onChange={(e) =>
-                onChangeQuote((q) => ({
-                  ...q,
-                  thruHole: { ...q.thruHole, bwSides: Number(e.target.value) as 1 | 2 },
-                }))
-              }
-            >
-              <option value={1}>1 Side</option>
-              <option value={2}>2 Sides</option>
-            </select>
-          </div>
-          <div>
-            <label className="cyient-label">B/W Complexity</label>
-            <ComplexitySelect
-              value={quote.thruHole.bwComplexity}
-              onChange={(v) =>
-                onChangeQuote((q) => ({ ...q, thruHole: { ...q.thruHole, bwComplexity: v } }))
-              }
-            />
-          </div>
-        </div>
-      );
-
-    case 'comp_prep':
-      return (
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <div>
-            <label className="cyient-label">Prepped Codes</label>
-            <input
-              type="number"
-              min={0}
-              className="cyient-input font-mono text-xs"
-              value={quote.thruHole.preppedCodes}
-              onChange={(e) =>
-                onChangeQuote((q) => ({
-                  ...q,
-                  thruHole: {
-                    ...q.thruHole,
-                    preppedPartsKitting: true,
-                    preppedCodes: numVal(e.target.value),
-                  },
-                }))
-              }
-            />
-          </div>
-          <div>
-            <label className="cyient-label">Prepped Parts / Unit</label>
-            <input
-              type="number"
-              min={0}
-              className="cyient-input font-mono text-xs"
-              value={quote.thruHole.preppedPartsPer}
-              onChange={(e) =>
-                onChangeQuote((q) => ({
-                  ...q,
-                  thruHole: {
-                    ...q.thruHole,
-                    preppedPartsKitting: true,
-                    preppedPartsPer: numVal(e.target.value),
-                  },
-                }))
-              }
-            />
-          </div>
-          <div>
-            <label className="cyient-label">Mil-Spec Prepped Parts / Unit</label>
-            <input
-              type="number"
-              min={0}
-              className="cyient-input font-mono text-xs"
-              value={quote.thruHole.preppedMilSpecPartsPer}
-              onChange={(e) =>
-                onChangeQuote((q) => ({
-                  ...q,
-                  thruHole: {
-                    ...q.thruHole,
-                    preppedPartsKitting: true,
-                    preppedMilSpecPartsPer: numVal(e.target.value),
-                  },
-                }))
-              }
-            />
-          </div>
-        </div>
-      );
-
-    case 'wave':
-      return (
-        <div className="flex flex-wrap items-center gap-4">
-          <div className="w-40">
-            <label className="cyient-label">Wave Sides</label>
-            <select
-              className="cyient-input text-xs"
-              value={quote.waveSs.waveSides}
-              onChange={(e) =>
-                onChangeQuote((q) => ({
-                  ...q,
-                  waveSs: {
-                    ...q.waveSs,
-                    wave: true,
-                    waveSides: Number(e.target.value) as 1 | 2,
-                  },
-                }))
-              }
-            >
-              <option value={1}>1 Side</option>
-              <option value={2}>2 Sides</option>
-            </select>
-          </div>
-          <label className="flex items-center gap-2 text-xs font-semibold mt-4 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={quote.waveSs.waveFixtures}
-              onChange={(e) =>
-                onChangeQuote((q) => ({
-                  ...q,
-                  waveSs: { ...q.waveSs, waveFixtures: e.target.checked },
-                }))
-              }
-              className="accent-[#009CA6]"
-            />
-            Wave Carrier Fixtures Required
-          </label>
-        </div>
-      );
-
-    case 'selective_solder':
-      return (
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          <div>
-            <label className="cyient-label">SS Sides</label>
-            <select
-              className="cyient-input text-xs"
-              value={quote.waveSs.ssSides}
-              onChange={(e) =>
-                onChangeQuote((q) => ({
-                  ...q,
-                  waveSs: {
-                    ...q.waveSs,
-                    selectiveSolder: true,
-                    ssSides: Number(e.target.value) as 1 | 2,
-                  },
-                }))
-              }
-            >
-              <option value={1}>1 Side</option>
-              <option value={2}>2 Sides</option>
-            </select>
-          </div>
-          <div>
-            <label className="cyient-label">SS Parts</label>
-            <input
-              type="number"
-              min={0}
-              className="cyient-input font-mono text-xs"
-              value={quote.waveSs.ssParts}
-              onChange={(e) =>
-                onChangeQuote((q) => ({
-                  ...q,
-                  waveSs: {
-                    ...q.waveSs,
-                    selectiveSolder: true,
-                    ssParts: numVal(e.target.value),
-                  },
-                }))
-              }
-            />
-          </div>
-          <div>
-            <label className="cyient-label">SS Pins to Solder</label>
-            <input
-              type="number"
-              min={0}
-              className="cyient-input font-mono text-xs"
-              value={quote.waveSs.ssPinsToSolder}
-              onChange={(e) =>
-                onChangeQuote((q) => ({
-                  ...q,
-                  waveSs: {
-                    ...q.waveSs,
-                    selectiveSolder: true,
-                    ssPinsToSolder: numVal(e.target.value),
-                  },
-                }))
-              }
-            />
-          </div>
-          <div>
-            <label className="cyient-label">SS Complexity</label>
-            <ComplexitySelect
-              value={quote.waveSs.ssComplexity}
-              onChange={(v) =>
-                onChangeQuote((q) => ({ ...q, waveSs: { ...q.waveSs, ssComplexity: v } }))
-              }
-            />
-          </div>
-        </div>
-      );
-
-    case 'after_wave':
-      return (
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-          <div>
-            <label className="cyient-label">Trim / Touch-Up</label>
-            <input
-              type="number"
-              min={0}
-              className="cyient-input font-mono text-xs"
-              value={quote.aw.trimTouchUpParts}
-              onChange={(e) =>
-                onChangeQuote((q) => ({
-                  ...q,
-                  aw: { ...q.aw, enabled: true, trimTouchUpParts: numVal(e.target.value) },
-                }))
-              }
-            />
-          </div>
-          <div>
-            <label className="cyient-label">Hand Solder Parts</label>
-            <input
-              type="number"
-              min={0}
-              className="cyient-input font-mono text-xs"
-              value={quote.aw.handSolderParts}
-              onChange={(e) =>
-                onChangeQuote((q) => ({
-                  ...q,
-                  aw: { ...q.aw, enabled: true, handSolderParts: numVal(e.target.value) },
-                }))
-              }
-            />
-          </div>
-          <div>
-            <label className="cyient-label">Install Parts</label>
-            <input
-              type="number"
-              min={0}
-              className="cyient-input font-mono text-xs"
-              value={quote.aw.installParts}
-              onChange={(e) =>
-                onChangeQuote((q) => ({
-                  ...q,
-                  aw: { ...q.aw, enabled: true, installParts: numVal(e.target.value) },
-                }))
-              }
-            />
-          </div>
-          <div>
-            <label className="cyient-label">Add. Sec / Unit</label>
-            <input
-              type="number"
-              min={0}
-              className="cyient-input font-mono text-xs"
-              value={quote.aw.additionalSecPerUnit}
-              onChange={(e) =>
-                onChangeQuote((q) => ({
-                  ...q,
-                  aw: { ...q.aw, additionalSecPerUnit: numVal(e.target.value) },
-                }))
-              }
-            />
-          </div>
-          <div>
-            <label className="cyient-label">Complexity</label>
-            <ComplexitySelect
-              value={quote.aw.complexity}
-              onChange={(v) => onChangeQuote((q) => ({ ...q, aw: { ...q.aw, complexity: v } }))}
-            />
-          </div>
-        </div>
-      );
-
-    case 'secondary_ops':
-      return (
-        <div className="space-y-3">
-          <label className="flex items-center gap-2 text-xs font-semibold cursor-pointer">
-            <input
-              type="checkbox"
-              checked={quote.finalAssembly.conformalCoating}
-              onChange={(e) =>
-                onChangeQuote((q) => ({
-                  ...q,
-                  finalAssembly: { ...q.finalAssembly, conformalCoating: e.target.checked },
-                }))
-              }
-              className="accent-[#009CA6]"
-            />
-            Include Conformal Coating (Existing CC Engine)
-          </label>
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+      case 'inventory': {
+        const useOverride = step.codeCountOverride !== null;
+        return (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-lg">
             <div>
-              <label className="cyient-label">Coating Material</label>
-              <select
-                className="cyient-input text-xs"
-                value={quote.finalAssembly.coatingMaterial}
-                onChange={(e) =>
-                  onChangeQuote((q) => ({
-                    ...q,
-                    finalAssembly: {
-                      ...q.finalAssembly,
-                      coatingMaterial: e.target.value as CoatingMaterial,
-                    },
-                  }))
-                }
-              >
-                {(['AR', 'ER', 'SR', 'UR'] as CoatingMaterial[]).map((m) => (
-                  <option key={m} value={m}>
-                    {m} ({standards.coatingFactors[m]}x)
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="cyient-label">Sides</label>
-              <select
-                className="cyient-input text-xs"
-                value={quote.finalAssembly.coatingSides}
-                onChange={(e) =>
-                  onChangeQuote((q) => ({
-                    ...q,
-                    finalAssembly: {
-                      ...q.finalAssembly,
-                      coatingSides: Number(e.target.value) as 1 | 2,
-                    },
-                  }))
-                }
-              >
-                <option value={1}>1</option>
-                <option value={2}>2</option>
-              </select>
-            </div>
-            <div>
-              <label className="cyient-label">Masked Areas</label>
+              <label className="cyient-label">
+                {useOverride ? 'Code Count Override (This Pass)' : 'Total Unique Codes (Stockroom Engine)'}
+              </label>
               <input
                 type="number"
                 min={0}
-                className="cyient-input font-mono text-xs"
-                value={quote.finalAssembly.maskedAreas}
-                onChange={(e) =>
-                  onChangeQuote((q) => ({
-                    ...q,
-                    finalAssembly: { ...q.finalAssembly, maskedAreas: numVal(e.target.value) },
-                  }))
-                }
+                className={`cyient-input font-mono text-xs ${useOverride ? 'override-ring' : ''}`}
+                value={useOverride ? step.codeCountOverride ?? 0 : quote.totalCodes}
+                onChange={(e) => {
+                  const raw = e.target.value.trim();
+                  if (useOverride) {
+                    onUpdateStep({ codeCountOverride: raw === '' ? null : numVal(raw) });
+                  } else {
+                    onChangeQuote((q) => ({ ...q, totalCodes: numVal(raw) }));
+                  }
+                }}
               />
             </div>
+            <div className="flex flex-col justify-end gap-1 pb-0.5 text-[11px] text-[#53565A]">
+              <span>
+                Stockroom standard: {standards.baseTimes.stkKitPerCodeSec} sec/code ÷ kit qty.
+              </span>
+              {useOverride ? (
+                <button
+                  type="button"
+                  onClick={() => onUpdateStep({ codeCountOverride: null })}
+                  className="text-left text-[#007377] font-semibold hover:underline cursor-pointer"
+                >
+                  Reset to Quote Total ({quote.totalCodes})
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => onUpdateStep({ codeCountOverride: quote.totalCodes })}
+                  className="text-left text-[#007377] font-semibold hover:underline cursor-pointer"
+                >
+                  Override for this pass only
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      }
+
+      case 'smt_kit': {
+        const useOverride = step.codeCountOverride !== null;
+        return (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-lg">
             <div>
-              <label className="cyient-label">Extra Setup (m/kit)</label>
+              <label className="cyient-label">
+                {useOverride ? 'SMT Code Count Override (This Pass)' : 'SMT Unique Codes (SMT Kit Engine)'}
+              </label>
+              <input
+                type="number"
+                min={0}
+                className={`cyient-input font-mono text-xs ${useOverride ? 'override-ring' : ''}`}
+                value={useOverride ? step.codeCountOverride ?? 0 : quote.smt.codes}
+                onChange={(e) => {
+                  const raw = e.target.value.trim();
+                  if (useOverride) {
+                    onUpdateStep({ codeCountOverride: raw === '' ? null : numVal(raw) });
+                  } else {
+                    onChangeQuote((q) => ({
+                      ...q,
+                      smt: { ...q.smt, codes: numVal(raw) },
+                    }));
+                  }
+                }}
+              />
+            </div>
+            <div className="flex flex-col justify-end gap-1 pb-0.5 text-[11px] text-[#53565A]">
+              <span>
+                SMT Kit standard: {standards.baseTimes.smtKitPerCodeSec} sec/code ÷ kit qty.
+              </span>
+              {useOverride ? (
+                <button
+                  type="button"
+                  onClick={() => onUpdateStep({ codeCountOverride: null })}
+                  className="text-left text-[#007377] font-semibold hover:underline cursor-pointer"
+                >
+                  Reset to Quote SMT Codes ({quote.smt.codes})
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => onUpdateStep({ codeCountOverride: quote.smt.codes })}
+                  className="text-left text-[#007377] font-semibold hover:underline cursor-pointer"
+                >
+                  Override for this pass only
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      }
+
+      default: {
+        const defaultCountHint =
+          step.typeId === 'recv_cots'
+            ? quote.totalCodes
+            : step.typeId === 'th_kit'
+              ? quote.thruHole.bwCodes
+              : quote.mechanical.levels.reduce((s, l) => s + l.items.length, 0);
+        return (
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="cyient-label">Setup (min / kit)</label>
               <input
                 type="number"
                 min={0}
@@ -2061,386 +2997,42 @@ function EngineStepFields({
               />
             </div>
             <div>
-              <label className="cyient-label">Extra Run (s/unit)</label>
+              <label className="cyient-label">Sec / Code</label>
               <input
                 type="number"
                 min={0}
                 className="cyient-input font-mono text-xs"
-                value={step.runSecPerUnit}
-                onChange={(e) => onUpdateStep({ runSecPerUnit: numVal(e.target.value) })}
+                value={step.perCodeSec}
+                onChange={(e) => onUpdateStep({ perCodeSec: numVal(e.target.value) })}
+              />
+            </div>
+            <div>
+              <label className="cyient-label">
+                Code / Line Count (auto: {defaultCountHint})
+              </label>
+              <input
+                type="number"
+                min={0}
+                placeholder={String(defaultCountHint)}
+                className="cyient-input font-mono text-xs"
+                value={step.codeCountOverride ?? ''}
+                onChange={(e) =>
+                  onUpdateStep({
+                    codeCountOverride: e.target.value.trim() === '' ? null : numVal(e.target.value),
+                  })
+                }
               />
             </div>
           </div>
-        </div>
-      );
-
-    case 'depanel_router':
-      return (
-        <div className="max-w-xs space-y-1.5">
-          <label className="cyient-label">Total Route Tabs (from Step 1 Geometry)</label>
-          <input
-            type="number"
-            min={0}
-            className="cyient-input font-mono text-xs"
-            value={quote.totalRouteTabs}
-            onChange={(e) =>
-              onChangeQuote((q) => ({ ...q, totalRouteTabs: numVal(e.target.value) }))
-            }
-          />
-          <p className="text-[11px] text-[#53565A]">
-            Standard: {standards.baseTimes.routeDepanelSec} sec / route tab.
-          </p>
-        </div>
-      );
-
-    case 'depanel_vscore':
-      return (
-        <div className="max-w-xs space-y-1.5">
-          <label className="cyient-label">Total Rails (from Step 1 Geometry)</label>
-          <input
-            type="number"
-            min={0}
-            className="cyient-input font-mono text-xs"
-            value={quote.totalRails}
-            onChange={(e) => onChangeQuote((q) => ({ ...q, totalRails: numVal(e.target.value) }))}
-          />
-          <p className="text-[11px] text-[#53565A]">
-            Standard: {standards.baseTimes.railDepanelSec} sec / rail.
-          </p>
-        </div>
-      );
-
-    case 'wash_machine':
-      return (
-        <div className="grid grid-cols-2 gap-3 max-w-md">
-          <div>
-            <label className="cyient-label">Wash Complexity</label>
-            <ComplexitySelect
-              value={quote.wash.complexity}
-              onChange={(v) =>
-                onChangeQuote((q) => ({ ...q, wash: { ...q.wash, complexity: v } }))
-              }
-            />
-          </div>
-          <div className="flex flex-col justify-end text-xs text-[#53565A] pb-1">
-            <span>
-              Basket Capacity:{' '}
-              <strong className="font-mono text-[#007377]">
-                {flowCalc.maxBoardsPerWashBasket} boards
-              </strong>
-            </span>
-          </div>
-        </div>
-      );
-
-    case 'wash_manual':
-      return (
-        <div className="grid grid-cols-2 gap-3 max-w-md">
-          <div>
-            <label className="cyient-label">Add. Manual Wash (sec / unit)</label>
-            <input
-              type="number"
-              min={0}
-              className="cyient-input font-mono text-xs"
-              value={quote.wash.additionalManualSec}
-              onChange={(e) =>
-                onChangeQuote((q) => ({
-                  ...q,
-                  wash: { ...q.wash, additionalManualSec: numVal(e.target.value) },
-                }))
-              }
-            />
-          </div>
-          <div className="flex flex-col justify-end text-xs text-[#53565A] pb-1">
-            <span>
-              Board Area:{' '}
-              <strong className="font-mono">{fmtNumber(flowCalc.boardAreaMm2, 0)} mm²</strong>
-            </span>
-          </div>
-        </div>
-      );
-
-    case 'labeling':
-      return (
-        <div className="max-w-xs space-y-1.5">
-          <label className="cyient-label"># of Labels per Unit</label>
-          <input
-            type="number"
-            min={0}
-            className="cyient-input font-mono text-xs"
-            value={quote.finalAssembly.labels}
-            onChange={(e) =>
-              onChangeQuote((q) => ({
-                ...q,
-                finalAssembly: { ...q.finalAssembly, labels: numVal(e.target.value) },
-              }))
-            }
-          />
-          <p className="text-[11px] text-[#53565A]">
-            Standard: {standards.baseTimes.labelSec} sec / label.
-          </p>
-        </div>
-      );
-
-    case 'packaging':
-      return (
-        <div className="max-w-xs space-y-1.5">
-          <label className="cyient-label">Additional Pack-Out (sec / unit)</label>
-          <input
-            type="number"
-            min={0}
-            className="cyient-input font-mono text-xs"
-            value={quote.finalAssembly.additionalPackOutSec}
-            onChange={(e) =>
-              onChangeQuote((q) => ({
-                ...q,
-                finalAssembly: {
-                  ...q.finalAssembly,
-                  packOut: true,
-                  additionalPackOutSec: numVal(e.target.value),
-                },
-              }))
-            }
-          />
-          <p className="text-[11px] text-[#53565A]">
-            Base Packaging: {standards.baseTimes.packagingSec} sec / unit.
-          </p>
-        </div>
-      );
-
-    case 'test_ict':
-      return (
-        <div className="grid grid-cols-2 gap-3 max-w-md">
-          <div>
-            <label className="cyient-label">ICT Test Time (min / unit)</label>
-            <input
-              type="number"
-              min={0}
-              step={0.1}
-              className="cyient-input font-mono text-xs"
-              value={quote.test.ictTimeMin ?? quote.test.totalTestTimeMin}
-              onChange={(e) =>
-                onChangeQuote((q) => ({
-                  ...q,
-                  test: { ...q.test, enabled: true, ictTimeMin: numVal(e.target.value) },
-                }))
-              }
-            />
-          </div>
-          <div>
-            <label className="cyient-label">Test Complexity</label>
-            <ComplexitySelect
-              value={quote.test.complexity}
-              onChange={(v) =>
-                onChangeQuote((q) => ({ ...q, test: { ...q.test, complexity: v } }))
-              }
-            />
-          </div>
-        </div>
-      );
-
-    case 'test_fct':
-      return (
-        <div className="grid grid-cols-2 gap-3 max-w-md">
-          <div>
-            <label className="cyient-label">FCT Test Time (min / unit)</label>
-            <input
-              type="number"
-              min={0}
-              step={0.1}
-              className="cyient-input font-mono text-xs"
-              value={quote.test.fctTimeMin ?? quote.test.totalTestTimeMin}
-              onChange={(e) =>
-                onChangeQuote((q) => ({
-                  ...q,
-                  test: { ...q.test, enabled: true, fctTimeMin: numVal(e.target.value) },
-                }))
-              }
-            />
-          </div>
-          <div>
-            <label className="cyient-label">Test Complexity</label>
-            <ComplexitySelect
-              value={quote.test.complexity}
-              onChange={(v) =>
-                onChangeQuote((q) => ({ ...q, test: { ...q.test, complexity: v } }))
-              }
-            />
-          </div>
-        </div>
-      );
-
-    case 'test_fpt':
-      return (
-        <div className="grid grid-cols-3 gap-3 max-w-lg">
-          <div>
-            <label className="cyient-label">Net Count</label>
-            <input
-              type="number"
-              min={0}
-              className="cyient-input font-mono text-xs"
-              value={quote.test.fpNets}
-              onChange={(e) =>
-                onChangeQuote((q) => ({
-                  ...q,
-                  test: { ...q.test, flyingProbe: true, fpNets: numVal(e.target.value) },
-                }))
-              }
-            />
-          </div>
-          <div>
-            <label className="cyient-label">Add. Sec / Unit</label>
-            <input
-              type="number"
-              min={0}
-              className="cyient-input font-mono text-xs"
-              value={quote.test.fpTestTimeAddSec}
-              onChange={(e) =>
-                onChangeQuote((q) => ({
-                  ...q,
-                  test: { ...q.test, fpTestTimeAddSec: numVal(e.target.value) },
-                }))
-              }
-            />
-          </div>
-          <div>
-            <label className="cyient-label">FP Complexity</label>
-            <ComplexitySelect
-              value={quote.test.fpComplexity}
-              onChange={(v) =>
-                onChangeQuote((q) => ({ ...q, test: { ...q.test, fpComplexity: v } }))
-              }
-            />
-          </div>
-        </div>
-      );
-
-    case 'test_programming':
-      return (
-        <div className="max-w-xs space-y-1.5">
-          <label className="cyient-label">Programming Time (min / unit)</label>
-          <input
-            type="number"
-            min={0}
-            step={0.1}
-            className="cyient-input font-mono text-xs"
-            value={quote.test.programTimeMin}
-            onChange={(e) =>
-              onChangeQuote((q) => ({
-                ...q,
-                test: { ...q.test, programming: true, programTimeMin: numVal(e.target.value) },
-              }))
-            }
-          />
-        </div>
-      );
-
-    case 'mech_assembly':
-      return (
-        <div className="rounded-lg bg-[#E6F5F6] border border-[#99E0E5] p-4 flex flex-wrap items-center justify-between gap-4">
-          <div className="space-y-1">
-            <div className="flex items-center gap-1.5 text-xs font-bold text-[#007377]">
-              <Wrench className="w-4 h-4" />
-              Multi-Level Mechanical / Box Build (Auto-Linked)
-            </div>
-            <div className="text-xs text-[#373A3D]">
-              Run: <strong className="font-mono">{fmtNumber(flowCalc.mechanicalTotalRunMinPerTopUnit, 2)} min/top unit</strong>{' '}
-              • Lot Setup:{' '}
-              <strong className="font-mono">{fmtNumber(flowCalc.mechanicalTotalSetupMinPerTopLot, 1)} min/kit</strong>{' '}
-              • {quote.mechanical.levels.reduce((s, l) => s + l.items.length, 0)} operations across{' '}
-              {quote.mechanical.levels.length} levels.
-            </div>
-          </div>
-          <button onClick={onJumpToMechanical} className="cyient-btn-primary text-xs">
-            Open Mechanical Builder <ArrowRight className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      );
-
-    case 'inventory':
-      return (
-        <div className="max-w-sm space-y-1.5">
-          <label className="cyient-label">Total Unique Codes (Stockroom Engine)</label>
-          <input
-            type="number"
-            min={0}
-            className="cyient-input font-mono text-xs"
-            value={quote.totalCodes}
-            onChange={(e) => onChangeQuote((q) => ({ ...q, totalCodes: numVal(e.target.value) }))}
-          />
-          <p className="text-[11px] text-[#53565A]">
-            Uses Stockroom standard ({standards.baseTimes.stkKitPerCodeSec} sec/code ÷ kit qty × traceability).
-          </p>
-        </div>
-      );
-
-    case 'smt_kit':
-      return (
-        <div className="max-w-sm space-y-1.5">
-          <label className="cyient-label">SMT Unique Codes (SMT Kit Engine)</label>
-          <input
-            type="number"
-            min={0}
-            className="cyient-input font-mono text-xs"
-            value={quote.smt.codes}
-            onChange={(e) =>
-              onChangeQuote((q) => ({ ...q, smt: { ...q.smt, codes: numVal(e.target.value) } }))
-            }
-          />
-          <p className="text-[11px] text-[#53565A]">
-            Uses SMT Kit standard ({standards.baseTimes.smtKitPerCodeSec} sec/code ÷ kit qty × traceability).
-          </p>
-        </div>
-      );
-
-    default: {
-      const defaultCountHint =
-        step.typeId === 'recv_cots'
-          ? quote.totalCodes
-          : step.typeId === 'th_kit'
-            ? quote.thruHole.bwCodes
-            : quote.mechanical.levels.reduce((s, l) => s + l.items.length, 0);
-      return (
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <div>
-            <label className="cyient-label">Setup (min / kit)</label>
-            <input
-              type="number"
-              min={0}
-              className="cyient-input font-mono text-xs"
-              value={step.setupMinPerLot}
-              onChange={(e) => onUpdateStep({ setupMinPerLot: numVal(e.target.value) })}
-            />
-          </div>
-          <div>
-            <label className="cyient-label">Sec / Code</label>
-            <input
-              type="number"
-              min={0}
-              className="cyient-input font-mono text-xs"
-              value={step.perCodeSec}
-              onChange={(e) => onUpdateStep({ perCodeSec: numVal(e.target.value) })}
-            />
-          </div>
-          <div>
-            <label className="cyient-label">
-              Code / Line Count (auto: {defaultCountHint})
-            </label>
-            <input
-              type="number"
-              min={0}
-              placeholder={String(defaultCountHint)}
-              className="cyient-input font-mono text-xs"
-              value={step.codeCountOverride ?? ''}
-              onChange={(e) =>
-                onUpdateStep({
-                  codeCountOverride: e.target.value.trim() === '' ? null : numVal(e.target.value),
-                })
-              }
-            />
-          </div>
-        </div>
-      );
+        );
+      }
     }
-  }
+  };
+
+  return (
+    <div>
+      {renderBanner()}
+      {renderFields()}
+    </div>
+  );
 }

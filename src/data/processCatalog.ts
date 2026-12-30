@@ -3,6 +3,7 @@ import type {
   IpcMatrixKey,
   ProcessCalcMode,
   ProcessStageId,
+  ProcessStepEngineParams,
   ProcessStepInstance,
   ProcessStepTypeId,
   ProcessValueClass,
@@ -1161,4 +1162,229 @@ export function suggestStepTypesFromBom(summary: BomSummary): ProcessStepTypeId[
   suggested.add('shipping');
 
   return PROCESS_STEP_CATALOG.filter((item) => suggested.has(item.typeId)).map((i) => i.typeId);
+}
+
+const CODE_COUNT_STEP_TYPES = new Set<ProcessStepTypeId>([
+  'inventory',
+  'smt_kit',
+  'th_kit',
+  'mech_kit',
+  'recv_cots',
+  'recv_drawing',
+]);
+
+export function reorderProcessSteps(
+  steps: ProcessStepInstance[],
+  fromIndex: number,
+  toIndex: number,
+  position: 'before' | 'after'
+): ProcessStepInstance[] {
+  if (
+    fromIndex < 0 ||
+    fromIndex >= steps.length ||
+    toIndex < 0 ||
+    toIndex >= steps.length
+  ) {
+    return steps;
+  }
+  const rawInsertIdx = position === 'before' ? toIndex : toIndex + 1;
+  const insertIdx = fromIndex < rawInsertIdx ? rawInsertIdx - 1 : rawInsertIdx;
+  if (insertIdx === fromIndex) {
+    return steps;
+  }
+  const next = [...steps];
+  const [moved] = next.splice(fromIndex, 1);
+  next.splice(insertIdx, 0, moved);
+  return renumberProcessFlow(next);
+}
+
+export function getNextDuplicateLabel(
+  baseLabel: string,
+  flow: ProcessStepInstance[],
+  typeId: ProcessStepTypeId
+): string {
+  const root = baseLabel.replace(/\s*#\d+$/, '').trim() || getProcessCatalogDef(typeId).label;
+  let n = flow.filter((s) => s.typeId === typeId).length + 1;
+  const existingLabels = new Set(flow.map((s) => s.label.trim().toLowerCase()));
+  while (existingLabels.has(`${root} #${n}`.toLowerCase())) {
+    n++;
+  }
+  return `${root} #${n}`;
+}
+
+export function getDefaultCodeCountForStep(
+  typeId: ProcessStepTypeId,
+  quote: QuoteRecord
+): number | null {
+  switch (typeId) {
+    case 'inventory':
+    case 'recv_cots':
+      return quote.totalCodes;
+    case 'smt_kit':
+      return quote.smt.codes;
+    case 'th_kit':
+      return quote.thruHole.bwCodes;
+    case 'mech_kit':
+    case 'recv_drawing':
+      return quote.mechanical.levels.reduce((sum, l) => sum + l.items.length, 0);
+    default:
+      return null;
+  }
+}
+
+export function extractEngineParamsForStep(
+  step: Pick<ProcessStepInstance, 'typeId' | 'engineParams'>,
+  quote: QuoteRecord
+): ProcessStepEngineParams | undefined {
+  if (step.engineParams) {
+    return structuredClone(step.engineParams);
+  }
+  switch (step.typeId) {
+    case 'smt':
+      return {
+        smtMachineBuild: quote.smt.machineBuild,
+        smtCodes: quote.smt.codes,
+        smtParts: quote.smt.parts,
+        smtSides: quote.smt.sides,
+        smtComplexity: quote.smt.complexity,
+        smtXrayParts: quote.smt.xrayParts,
+        smtHandSolder: quote.smt.handSolder,
+        smtHandSolderParts: quote.smt.handSolderParts,
+        smtHandSolderComplexity: quote.smt.handSolderComplexity,
+      };
+    case 'th_insertion_bw':
+      return {
+        bwCodes: quote.thruHole.bwCodes,
+        bwComponents: quote.thruHole.bwComponents,
+        bwSides: quote.thruHole.bwSides,
+        bwComplexity: quote.thruHole.bwComplexity,
+      };
+    case 'comp_prep':
+      return {
+        preppedCodes: quote.thruHole.preppedCodes,
+        preppedPartsPer: quote.thruHole.preppedPartsPer,
+        preppedMilSpecPartsPer: quote.thruHole.preppedMilSpecPartsPer,
+      };
+    case 'wave':
+      return {
+        waveSides: quote.waveSs.waveSides,
+        waveFixtures: quote.waveSs.waveFixtures,
+      };
+    case 'selective_solder':
+      return {
+        ssSides: quote.waveSs.ssSides,
+        ssParts: quote.waveSs.ssParts,
+        ssPinsToSolder: quote.waveSs.ssPinsToSolder,
+        ssComplexity: quote.waveSs.ssComplexity,
+      };
+    case 'after_wave':
+      return {
+        awTrimTouchUpParts: quote.aw.trimTouchUpParts,
+        awHandSolderParts: quote.aw.handSolderParts,
+        awInstallParts: quote.aw.installParts,
+        awAdditionalSecPerUnit: quote.aw.additionalSecPerUnit,
+        awComplexity: quote.aw.complexity,
+      };
+    case 'secondary_ops':
+      return {
+        conformalCoating: quote.finalAssembly.conformalCoating,
+        coatingMaterial: quote.finalAssembly.coatingMaterial,
+        coatingSides: quote.finalAssembly.coatingSides,
+        maskedAreas: quote.finalAssembly.maskedAreas,
+      };
+    case 'depanel_router':
+      return { routeTabs: quote.totalRouteTabs };
+    case 'depanel_vscore':
+      return { rails: quote.totalRails };
+    case 'wash_machine':
+      return { washComplexity: quote.wash.complexity };
+    case 'wash_manual':
+      return { additionalManualWashSec: quote.wash.additionalManualSec };
+    case 'labeling':
+      return { labels: quote.finalAssembly.labels };
+    case 'packaging':
+      return { additionalPackOutSec: quote.finalAssembly.additionalPackOutSec };
+    case 'test_ict':
+      return {
+        ictTimeMin: quote.test.ictTimeMin ?? quote.test.totalTestTimeMin,
+        testComplexity: quote.test.complexity,
+      };
+    case 'test_fct':
+      return {
+        fctTimeMin: quote.test.fctTimeMin ?? quote.test.totalTestTimeMin,
+        testComplexity: quote.test.complexity,
+      };
+    case 'test_fpt':
+      return {
+        fpNets: quote.test.fpNets,
+        fpTestTimeAddSec: quote.test.fpTestTimeAddSec,
+        fpComplexity: quote.test.fpComplexity,
+      };
+    case 'test_programming':
+      return { programTimeMin: quote.test.programTimeMin };
+    case 'mech_assembly':
+      return { mechLevelId: 'ALL' };
+    default:
+      return undefined;
+  }
+}
+
+export function duplicateProcessStep(
+  flow: ProcessStepInstance[],
+  stepId: string,
+  quote: QuoteRecord
+): { nextFlow: ProcessStepInstance[]; duplicatedStep: ProcessStepInstance } | null {
+  const index = flow.findIndex((s) => s.id === stepId);
+  if (index === -1) return null;
+  const source = flow[index];
+  const engineParams = extractEngineParamsForStep(source, quote);
+  const codeCountOverride =
+    source.codeCountOverride !== null
+      ? source.codeCountOverride
+      : CODE_COUNT_STEP_TYPES.has(source.typeId)
+        ? getDefaultCodeCountForStep(source.typeId, quote)
+        : null;
+
+  const duplicatedStep: ProcessStepInstance = {
+    ...structuredClone(source),
+    id: makeId('op'),
+    label: getNextDuplicateLabel(source.label, flow, source.typeId),
+    codeCountOverride,
+    ...(engineParams ? { engineParams } : {}),
+  };
+
+  const next = [...flow.slice(0, index + 1), duplicatedStep, ...flow.slice(index + 1)];
+  const renumbered = renumberProcessFlow(next);
+  const finalDup = renumbered.find((s) => s.id === duplicatedStep.id) ?? duplicatedStep;
+  return { nextFlow: renumbered, duplicatedStep: finalDup };
+}
+
+export function insertNewProcessStepAt(
+  flow: ProcessStepInstance[],
+  typeId: ProcessStepTypeId,
+  insertIndex: number,
+  quote: QuoteRecord,
+  customLabel?: string
+): { nextFlow: ProcessStepInstance[]; insertedStep: ProcessStepInstance } {
+  const alreadyPresent = flow.some((s) => s.typeId === typeId);
+  const baseStep = createProcessStepInstance(typeId, 0, customLabel);
+
+  const insertedStep: ProcessStepInstance = alreadyPresent
+    ? {
+        ...baseStep,
+        label: getNextDuplicateLabel(baseStep.label, flow, typeId),
+        codeCountOverride: CODE_COUNT_STEP_TYPES.has(typeId)
+          ? getDefaultCodeCountForStep(typeId, quote)
+          : baseStep.codeCountOverride,
+        ...(extractEngineParamsForStep(baseStep, quote)
+          ? { engineParams: extractEngineParamsForStep(baseStep, quote) }
+          : {}),
+      }
+    : baseStep;
+
+  const clampedIdx = Math.max(0, Math.min(flow.length, insertIndex));
+  const next = [...flow.slice(0, clampedIdx), insertedStep, ...flow.slice(clampedIdx)];
+  const renumbered = renumberProcessFlow(next);
+  const finalInserted = renumbered.find((s) => s.id === insertedStep.id) ?? insertedStep;
+  return { nextFlow: renumbered, insertedStep: finalInserted };
 }

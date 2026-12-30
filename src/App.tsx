@@ -274,18 +274,27 @@ export function App() {
   const handleApplyBomProcessSteps = (stepTypes: ProcessStepTypeId[]) => {
     const orderMap = new Map(PROCESS_STEP_CATALOG.map((item) => [item.typeId, item.orderIndex]));
     updateActiveQuote((q) => {
-      const existing = (q.processFlow ?? []).map((s) =>
+      const merged = (q.processFlow ?? []).map((s) =>
         stepTypes.includes(s.typeId) ? { ...s, applyLabor: true } : s
       );
-      const present = new Set(existing.map((s) => s.typeId));
-      const added = stepTypes
+      const present = new Set(merged.map((s) => s.typeId));
+      const missing = stepTypes
         .filter((t) => !present.has(t))
-        .map((t) => createProcessStepInstance(t, 0));
-      const merged = [...existing, ...added].sort((a, b) => {
-        const oa = orderMap.get(a.typeId) ?? 999;
-        const ob = orderMap.get(b.typeId) ?? 999;
-        return oa - ob;
-      });
+        .sort((a, b) => (orderMap.get(a) ?? 999) - (orderMap.get(b) ?? 999));
+
+      for (const typeId of missing) {
+        const targetOrder = orderMap.get(typeId) ?? 999;
+        let insertIdx = merged.length;
+        for (let i = 0; i < merged.length; i++) {
+          const existingOrder = orderMap.get(merged[i].typeId);
+          if (existingOrder !== undefined && existingOrder > targetOrder) {
+            insertIdx = i;
+            break;
+          }
+        }
+        merged.splice(insertIdx, 0, createProcessStepInstance(typeId, 0));
+      }
+
       const renumbered = renumberProcessFlow(merged);
       return syncQuoteFlagsFromProcessFlow(q, renumbered);
     });

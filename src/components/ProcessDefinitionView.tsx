@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type DragEvent } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -6,6 +6,8 @@ import {
   ChevronLeft,
   ChevronRight,
   ClipboardList,
+  Copy,
+  GripVertical,
   Plus,
   Trash2,
   Workflow,
@@ -14,11 +16,14 @@ import {
 import {
   buildFlowFromTypeIds,
   createProcessStepInstance,
+  duplicateProcessStep,
   getStageDef,
+  insertNewProcessStepAt,
   PROCESS_FLOW_TEMPLATES,
   PROCESS_STAGES,
   PROCESS_STEP_CATALOG,
   renumberProcessFlow,
+  reorderProcessSteps,
   syncQuoteFlagsFromProcessFlow,
 } from '../data/processCatalog';
 import type {
@@ -26,6 +31,16 @@ import type {
   ProcessStepTypeId,
   QuoteRecord,
 } from '../types/quote';
+
+type DragPayload =
+  | { kind: 'step'; index: number }
+  | { kind: 'catalog'; typeId: ProcessStepTypeId }
+  | null;
+
+type DropTarget =
+  | { index: number; position: 'before' | 'after' }
+  | { end: true }
+  | null;
 
 interface ProcessDefinitionViewProps {
   quote: QuoteRecord;
@@ -46,9 +61,20 @@ export function ProcessDefinitionView({
 }: ProcessDefinitionViewProps) {
   const [customLabel, setCustomLabel] = useState('');
   const [showCustomInput, setShowCustomInput] = useState(false);
+  const [dragPayload, setDragPayload] = useState<DragPayload>(null);
+  const [dropTarget, setDropTarget] = useState<DropTarget>(null);
 
   const flow = quote.processFlow ?? [];
-  const activeTypeIds = new Set(flow.map((s) => s.typeId));
+  const typeCounts = new Map<ProcessStepTypeId, number>();
+  for (const s of flow) {
+    typeCounts.set(s.typeId, (typeCounts.get(s.typeId) ?? 0) + 1);
+  }
+  const activeTypeIds = new Set(typeCounts.keys());
+
+  const clearDrag = () => {
+    setDragPayload(null);
+    setDropTarget(null);
+  };
 
   const applyFlowUpdate = (nextSteps: ProcessStepInstance[]) => {
     const renumbered = renumberProcessFlow(nextSteps);
@@ -56,9 +82,25 @@ export function ProcessDefinitionView({
   };
 
   const toggleCatalogStep = (typeId: ProcessStepTypeId) => {
-    const exists = flow.some((s) => s.typeId === typeId);
-    if (exists) {
+    const count = typeCounts.get(typeId) ?? 0;
+    if (count === 1) {
       applyFlowUpdate(flow.filter((s) => s.typeId !== typeId));
+      return;
+    }
+    if (count > 1) {
+      // Remove only the last occurrence so multi-pass sequences aren't wiped at once
+      let lastIdx = -1;
+      for (let i = flow.length - 1; i >= 0; i--) {
+        if (flow[i].typeId === typeId) {
+          lastIdx = i;
+          break;
+        }
+      }
+      if (lastIdx >= 0) {
+        const removed = flow[lastIdx];
+        applyFlowUpdate([...flow.slice(0, lastIdx), ...flow.slice(lastIdx + 1)]);
+        onNotify(`Removed "${removed.label}".`);
+      }
       return;
     }
 
@@ -76,6 +118,27 @@ export function ProcessDefinitionView({
     }
     const next = [...flow.slice(0, insertIdx), newStep, ...flow.slice(insertIdx)];
     applyFlowUpdate(next);
+  };
+
+  const addPassForType = (typeId: ProcessStepTypeId) => {
+    let lastIdx = -1;
+    for (let i = flow.length - 1; i >= 0; i--) {
+      if (flow[i].typeId === typeId) {
+        lastIdx = i;
+        break;
+      }
+    }
+    const insertIdx = lastIdx >= 0 ? lastIdx + 1 : flow.length;
+    const { nextFlow, insertedStep } = insertNewProcessStepAt(flow, typeId, insertIdx, quote);
+    applyFlowUpdate(nextFlow);
+    onNotify(`Added pass "${insertedStep.label}" at OP-${insertedStep.opNumber}.`);
+  };
+
+  const duplicateStep = (stepId: string) => {
+    const res = duplicateProcessStep(flow, stepId, quote);
+    if (!res) return;
+    applyFlowUpdate(res.nextFlow);
+    onNotify(`Duplicated as "${res.duplicatedStep.label}" (OP-${res.duplicatedStep.opNumber}).`);
   };
 
   const applyTemplate = (templateId: string) => {
@@ -108,11 +171,119 @@ export function ProcessDefinitionView({
   const addCustomStep = () => {
     const name = customLabel.trim();
     if (!name) return;
-    const step = createProcessStepInstance('custom', (flow.length + 1) * 10, name);
-    applyFlowUpdate([...flow, step]);
+    const { nextFlow, insertedStep } = insertNewProcessStepAt(
+      flow,
+      'custom',
+      flow.length,
+      quote,
+      name
+    );
+    applyFlowUpdate(nextFlow);
     setCustomLabel('');
     setShowCustomInput(false);
-    onNotify(`Added custom step "${name}".`);
+    onNotify(`Added custom step "${insertedStep.label}".`);
+  };
+
+  const handleStepDragStart = (e: DragEvent<HTMLElement>, index: number) => {
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', `step:${index}`);
+    setDragPayload({ kind: 'step', index });
+  };
+
+  const handleCatalogDragStart = (e: DragEvent<HTMLElement>, typeId: ProcessStepTypeId) => {
+    e.dataTransfer.effectAllowed = 'copy';
+    e.dataTransfer.setData('text/plain', `catalog:${typeId}`);
+    setDragPayload({ kind: 'catalog', typeId });
+  };
+
+  const parseFallbackPayload = (e: DragEvent<HTMLElement>): DragPayload => {
+    if (dragPayload) return dragPayload;
+    const raw = e.dataTransfer.getData('text/plain');
+    if (raw.startsWith('step:')) {
+      const idx = parseInt(raw.slice(5), 10);
+      if (Number.isFinite(idx)) return { kind: 'step', index: idx };
+    } else if (raw.startsWith('catalog:')) {
+      return { kind: 'catalog', typeId: raw.slice(8) as ProcessStepTypeId };
+    }
+    return null;
+  };
+
+  const handleChipDragOver = (e: DragEvent<HTMLElement>, index: number) => {
+    e.preventDefault();
+    const rect = e.currentTarget.getBoundingClientRect();
+    const position: 'before' | 'after' =
+      e.clientX < rect.left + rect.width / 2 ? 'before' : 'after';
+    if (
+      !dropTarget ||
+      !('index' in dropTarget) ||
+      dropTarget.index !== index ||
+      dropTarget.position !== position
+    ) {
+      setDropTarget({ index, position });
+    }
+  };
+
+  const handleChipDrop = (e: DragEvent<HTMLElement>, targetIndex: number) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const payload = parseFallbackPayload(e);
+    if (!payload) {
+      clearDrag();
+      return;
+    }
+    const rect = e.currentTarget.getBoundingClientRect();
+    const position: 'before' | 'after' =
+      e.clientX < rect.left + rect.width / 2 ? 'before' : 'after';
+
+    if (payload.kind === 'step') {
+      const reordered = reorderProcessSteps(flow, payload.index, targetIndex, position);
+      if (reordered !== flow) {
+        applyFlowUpdate(reordered);
+      }
+    } else {
+      const insertIdx = position === 'before' ? targetIndex : targetIndex + 1;
+      const { nextFlow, insertedStep } = insertNewProcessStepAt(
+        flow,
+        payload.typeId,
+        insertIdx,
+        quote
+      );
+      applyFlowUpdate(nextFlow);
+      onNotify(`Inserted "${insertedStep.label}" at OP-${insertedStep.opNumber}.`);
+    }
+    clearDrag();
+  };
+
+  const handleContainerDragOver = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    if (!dropTarget || !('end' in dropTarget)) {
+      setDropTarget({ end: true });
+    }
+  };
+
+  const handleContainerDrop = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const payload = parseFallbackPayload(e);
+    if (!payload) {
+      clearDrag();
+      return;
+    }
+    if (payload.kind === 'step') {
+      if (flow.length > 0 && payload.index !== flow.length - 1) {
+        const reordered = reorderProcessSteps(flow, payload.index, flow.length - 1, 'after');
+        if (reordered !== flow) applyFlowUpdate(reordered);
+      }
+    } else {
+      const { nextFlow, insertedStep } = insertNewProcessStepAt(
+        flow,
+        payload.typeId,
+        flow.length,
+        quote
+      );
+      applyFlowUpdate(nextFlow);
+      onNotify(`Added "${insertedStep.label}" at OP-${insertedStep.opNumber}.`);
+    }
+    clearDrag();
   };
 
   const vaCount = flow.filter((s) => s.valueClass === 'VA').length;
@@ -227,69 +398,124 @@ export function ProcessDefinitionView({
             </span>
           </div>
           <span className="text-[11px] text-[#53565A]">
-            Reorder with arrows or click cards below to toggle operations on/off.
+            <strong>Drag &amp; drop</strong> chips to reorder, drag catalog cards into any slot, or click <strong>Duplicate / + Pass</strong> for multi-pass operations.
           </span>
         </div>
 
-        {flow.length === 0 ? (
-          <div className="rounded-lg border border-dashed border-[#D1D5DB] py-6 text-center text-xs text-[#53565A]">
-            No steps selected yet. Choose a template above or click operations below to build your flowchart.
-          </div>
-        ) : (
-          <div className="flex flex-wrap items-center gap-1.5">
-            {flow.map((step, idx) => {
-              const stage = getStageDef(step.stage);
-              return (
-                <div key={step.id} className="flex items-center gap-1.5">
-                  <div
-                    className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#D1D5DB] border-t-2 ${stage.borderTop} bg-white shadow-2xs text-xs`}
-                  >
-                    <span className="font-mono text-[10px] font-bold text-[#53565A]">
-                      {step.opNumber}
-                    </span>
-                    <span
-                      className={`w-2 h-2 rounded-full shrink-0 ${
-                        step.valueClass === 'VA' ? 'bg-emerald-500' : 'bg-amber-500'
+        <div
+          onDragOver={handleContainerDragOver}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+              setDropTarget(null);
+            }
+          }}
+          onDrop={handleContainerDrop}
+          className={`rounded-lg p-2 transition ${
+            dragPayload && dropTarget && 'end' in dropTarget
+              ? 'border-2 border-dashed border-[#009CA6] bg-[#E6F5F6]/50'
+              : 'border border-transparent'
+          }`}
+        >
+          {flow.length === 0 ? (
+            <div className="rounded-lg border border-dashed border-[#D1D5DB] py-6 text-center text-xs text-[#53565A]">
+              No steps selected yet. Choose a template above, click operations, or <strong>drag catalog cards here</strong> to build your flowchart.
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {flow.map((step, idx) => {
+                const stage = getStageDef(step.stage);
+                const isDraggingThis =
+                  dragPayload?.kind === 'step' && dragPayload.index === idx;
+                const dropBefore =
+                  dropTarget && 'index' in dropTarget && dropTarget.index === idx && dropTarget.position === 'before';
+                const dropAfter =
+                  dropTarget && 'index' in dropTarget && dropTarget.index === idx && dropTarget.position === 'after';
+                return (
+                  <div key={step.id} className="flex items-center gap-1.5 relative">
+                    {dropBefore && (
+                      <div
+                        className="absolute -left-1 top-0 bottom-0 w-1 rounded-full bg-[#009CA6] z-10 pointer-events-none"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <div
+                      draggable
+                      onDragStart={(e) => handleStepDragStart(e, idx)}
+                      onDragOver={(e) => handleChipDragOver(e, idx)}
+                      onDrop={(e) => handleChipDrop(e, idx)}
+                      onDragEnd={clearDrag}
+                      className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#D1D5DB] border-t-2 ${stage.borderTop} bg-white shadow-2xs text-xs cursor-grab active:cursor-grabbing transition ${
+                        isDraggingThis ? 'opacity-40 scale-95 border-[#009CA6]' : 'hover:border-[#009CA6]'
                       }`}
-                      title={step.valueClass === 'VA' ? 'Value-Added' : 'Non-Value-Added'}
-                    />
-                    <span className="font-semibold text-[#373A3D] whitespace-nowrap">
-                      {step.label}
-                    </span>
-                    <div className="flex items-center ml-1 border-l border-[#ECEEEF] pl-1">
-                      <button
-                        disabled={idx === 0}
-                        onClick={() => moveStep(idx, -1)}
-                        className="p-0.5 text-slate-400 hover:text-[#373A3D] disabled:opacity-25 cursor-pointer"
-                        title="Move earlier"
+                    >
+                      <GripVertical className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      <span className="font-mono text-[10px] font-bold text-[#53565A]">
+                        {step.opNumber}
+                      </span>
+                      <span
+                        className={`w-2 h-2 rounded-full shrink-0 ${
+                          step.valueClass === 'VA' ? 'bg-emerald-500' : 'bg-amber-500'
+                        }`}
+                        title={step.valueClass === 'VA' ? 'Value-Added' : 'Non-Value-Added'}
+                      />
+                      <span className="font-semibold text-[#373A3D] whitespace-nowrap">
+                        {step.label}
+                      </span>
+                      <div
+                        className="flex items-center ml-1 border-l border-[#ECEEEF] pl-1"
+                        onDragStart={(e) => e.stopPropagation()}
                       >
-                        <ChevronLeft className="w-3 h-3" />
-                      </button>
-                      <button
-                        disabled={idx === flow.length - 1}
-                        onClick={() => moveStep(idx, 1)}
-                        className="p-0.5 text-slate-400 hover:text-[#373A3D] disabled:opacity-25 cursor-pointer"
-                        title="Move later"
-                      >
-                        <ChevronRight className="w-3 h-3" />
-                      </button>
-                      <button
-                        onClick={() => removeStep(step.id)}
-                        className="p-0.5 text-slate-400 hover:text-rose-600 cursor-pointer"
-                        title="Remove step"
-                      >
-                        <X className="w-3 h-3" />
-                      </button>
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          onClick={() => moveStep(idx, -1)}
+                          className="p-0.5 text-slate-400 hover:text-[#373A3D] disabled:opacity-25 cursor-pointer"
+                          title="Move earlier"
+                        >
+                          <ChevronLeft className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === flow.length - 1}
+                          onClick={() => moveStep(idx, 1)}
+                          className="p-0.5 text-slate-400 hover:text-[#373A3D] disabled:opacity-25 cursor-pointer"
+                          title="Move later"
+                        >
+                          <ChevronRight className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => duplicateStep(step.id)}
+                          className="p-0.5 text-slate-400 hover:text-[#007377] cursor-pointer"
+                          title="Duplicate step (add independent pass)"
+                        >
+                          <Copy className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => removeStep(step.id)}
+                          className="p-0.5 text-slate-400 hover:text-rose-600 cursor-pointer"
+                          title="Remove step"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
                     </div>
+                    {dropAfter && (
+                      <div
+                        className="absolute right-3.5 top-0 bottom-0 w-1 rounded-full bg-[#009CA6] z-10 pointer-events-none"
+                        aria-hidden="true"
+                      />
+                    )}
+                    {idx < flow.length - 1 && (
+                      <ArrowRight className="w-3.5 h-3.5 text-[#9CA3AF] shrink-0" />
+                    )}
                   </div>
-                  {idx < flow.length - 1 && (
-                    <ArrowRight className="w-3.5 h-3.5 text-[#9CA3AF] shrink-0" />
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
+                );
+              })}
+            </div>
+          )}
+        </div>
       </div>
 
       {/* 8-Stage Process Selection Grid (all 31 steps) */}
@@ -309,12 +535,23 @@ export function ProcessDefinitionView({
 
               <div className="space-y-2">
                 {items.map((item) => {
-                  const selected = activeTypeIds.has(item.typeId);
+                  const count = typeCounts.get(item.typeId) ?? 0;
+                  const selected = count > 0;
                   return (
-                    <button
+                    <div
                       key={item.typeId}
-                      type="button"
+                      role="button"
+                      tabIndex={0}
+                      draggable
+                      onDragStart={(e) => handleCatalogDragStart(e, item.typeId)}
+                      onDragEnd={clearDrag}
                       onClick={() => toggleCatalogStep(item.typeId)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          toggleCatalogStep(item.typeId);
+                        }
+                      }}
                       className={`w-full text-left p-2.5 rounded-lg border transition cursor-pointer ${
                         selected
                           ? 'bg-[#E6F5F6] border-[#009CA6] ring-1 ring-[#009CA6]/30'
@@ -323,6 +560,10 @@ export function ProcessDefinitionView({
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex items-center gap-1.5 min-w-0">
+                          <GripVertical
+                            className="w-3.5 h-3.5 text-slate-400 shrink-0 cursor-grab active:cursor-grabbing"
+                            aria-hidden="true"
+                          />
                           <CheckCircle2
                             className={`w-4 h-4 shrink-0 ${
                               selected ? 'text-[#007377]' : 'text-slate-300'
@@ -332,30 +573,52 @@ export function ProcessDefinitionView({
                             {item.label}
                           </span>
                         </div>
-                        <span
-                          className={`px-1.5 py-0.2 rounded text-[9px] font-bold shrink-0 border ${
-                            item.defaultValueClass === 'VA'
-                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                              : 'bg-amber-50 text-amber-800 border-amber-200'
-                          }`}
-                        >
-                          {item.defaultValueClass}
-                        </span>
+                        <div className="flex items-center gap-1 shrink-0">
+                          {count > 0 && (
+                            <span className="px-1.5 py-0.2 rounded text-[9px] font-mono font-bold bg-[#007377] text-white">
+                              ×{count}
+                            </span>
+                          )}
+                          <span
+                            className={`px-1.5 py-0.2 rounded text-[9px] font-bold border ${
+                              item.defaultValueClass === 'VA'
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                : 'bg-amber-50 text-amber-800 border-amber-200'
+                            }`}
+                          >
+                            {item.defaultValueClass}
+                          </span>
+                        </div>
                       </div>
-                      <p className="text-[10px] text-[#53565A] mt-1 leading-snug pl-5.5">
+                      <p className="text-[10px] text-[#53565A] mt-1 leading-snug pl-9">
                         {item.description}
                       </p>
-                      <div className="mt-1.5 pl-5.5 flex items-center gap-1.5">
-                        <span className="text-[9px] font-mono font-semibold px-1.5 py-0.2 rounded bg-slate-100 text-slate-600">
-                          {item.supportsEngine ? 'Engine Calc' : 'Manual Entry'}
-                        </span>
-                        {item.category === 'test' && (
-                          <span className="text-[9px] font-semibold px-1.5 py-0.2 rounded bg-blue-50 text-blue-700">
-                            Test Rate
+                      <div className="mt-1.5 pl-9 flex items-center justify-between gap-1.5">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[9px] font-mono font-semibold px-1.5 py-0.2 rounded bg-slate-100 text-slate-600">
+                            {item.supportsEngine ? 'Engine Calc' : 'Manual Entry'}
                           </span>
+                          {item.category === 'test' && (
+                            <span className="text-[9px] font-semibold px-1.5 py-0.2 rounded bg-blue-50 text-blue-700">
+                              Test Rate
+                            </span>
+                          )}
+                        </div>
+                        {selected && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              addPassForType(item.typeId);
+                            }}
+                            title={`Add another ${item.label} pass`}
+                            className="px-1.5 py-0.5 rounded bg-white hover:bg-[#009CA6] hover:text-white border border-[#009CA6] text-[#007377] text-[9px] font-bold cursor-pointer transition inline-flex items-center gap-0.5"
+                          >
+                            <Plus className="w-2.5 h-2.5" /> Pass
+                          </button>
                         )}
                       </div>
-                    </button>
+                    </div>
                   );
                 })}
               </div>

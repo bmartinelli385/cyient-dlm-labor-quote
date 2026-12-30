@@ -3,12 +3,15 @@ import { createBlankQuote, DEFAULT_STANDARDS } from '../data/defaultStandards';
 import {
   buildFlowFromTypeIds,
   deriveInitialProcessFlowFromQuote,
+  duplicateProcessStep,
+  insertNewProcessStepAt,
   PROCESS_STEP_CATALOG,
+  reorderProcessSteps,
   suggestStepTypesFromBom,
 } from '../data/processCatalog';
 import { SAMPLE_QUOTES } from '../data/sampleQuotes';
 import type { BomSummary } from '../types/quote';
-import { calculateProcessFlowQuote } from './processFlowEngine';
+import { buildProcessWhatIfScenario, calculateProcessFlowQuote } from './processFlowEngine';
 import { calculateQuote } from './quoteEngine';
 
 describe('processFlowEngine', () => {
@@ -241,5 +244,197 @@ describe('processFlowEngine', () => {
     });
     expect(derived.some((s) => s.typeId === 'smt')).toBe(true);
     expect(derived.some((s) => s.typeId === 'packaging')).toBe(true);
+  });
+
+  it('reorders steps cleanly with before/after semantics and renumbers OP numbers', () => {
+    const initial = buildFlowFromTypeIds(['recv_cots', 'smt', 'th_insertion_bw', 'selective_solder']);
+    // Move selective_solder (3) before smt (1)
+    const movedBack = reorderProcessSteps(initial, 3, 1, 'before');
+    expect(movedBack.map((s) => s.typeId)).toEqual([
+      'recv_cots',
+      'selective_solder',
+      'smt',
+      'th_insertion_bw',
+    ]);
+    expect(movedBack.map((s) => s.opNumber)).toEqual([10, 20, 30, 40]);
+
+    // Move recv_cots (0) after th_insertion_bw (3)
+    const movedFwd = reorderProcessSteps(movedBack, 0, 3, 'after');
+    expect(movedFwd.map((s) => s.typeId)).toEqual([
+      'selective_solder',
+      'smt',
+      'th_insertion_bw',
+      'recv_cots',
+    ]);
+    expect(movedFwd.map((s) => s.opNumber)).toEqual([10, 20, 30, 40]);
+
+    // No-op drops return same reference
+    expect(reorderProcessSteps(initial, 1, 1, 'before')).toBe(initial);
+    expect(reorderProcessSteps(initial, 1, 0, 'after')).toBe(initial);
+    expect(reorderProcessSteps(initial, -1, 2, 'before')).toBe(initial);
+  });
+
+  it('supports interleaved TH -> Selective Solder -> TH #2 -> Selective Solder #2 with independent engineParams', () => {
+    const q = createBlankQuote(DEFAULT_STANDARDS, 5);
+    q.thruHole = {
+      ...q.thruHole,
+      bwAssembly: true,
+      bwCodes: 6,
+      bwComponents: 10,
+      bwComplexity: 2,
+    };
+    q.waveSs = {
+      ...q.waveSs,
+      selectiveSolder: true,
+      ssSides: 1,
+      ssParts: 4,
+      ssPinsToSolder: 16,
+      ssComplexity: 2,
+    };
+    q.processFlow = buildFlowFromTypeIds(['th_insertion_bw', 'selective_solder']);
+
+    // Duplicate TH then Selective Solder, then interleave as TH #1 -> SS #1 -> TH #2 -> SS #2
+    const thDup = duplicateProcessStep(q.processFlow, q.processFlow[0].id, q)!;
+    const ss1 = thDup.nextFlow.find((s) => s.typeId === 'selective_solder')!;
+    const ssDup = duplicateProcessStep(thDup.nextFlow, ss1.id, q)!;
+    // Current order: TH1 (0), TH2 (1), SS1 (2), SS2 (3) -> move SS1 (2) before TH2 (1)
+    q.processFlow = reorderProcessSteps(ssDup.nextFlow, 2, 1, 'before');
+
+    expect(q.processFlow.map((s) => s.label)).toEqual([
+      'TH-Insertion (B/W)',
+      'Selective Solder',
+      'TH-Insertion (B/W) #2',
+      'Selective Solder #2',
+    ]);
+    expect(q.processFlow.map((s) => s.opNumber)).toEqual([10, 20, 30, 40]);
+
+    // Parity right after duplication
+    const parityCalc = calculateProcessFlowQuote(q, DEFAULT_STANDARDS);
+    const pTier = parityCalc.tiers[0];
+    expect(pTier.steps[0].secPerUnit).toBeCloseTo(pTier.steps[2].secPerUnit, 6);
+    expect(pTier.steps[1].secPerUnit).toBeCloseTo(pTier.steps[3].secPerUnit, 6);
+    expect(pTier.vaSecPerUnit).toBeCloseTo(
+      pTier.steps[0].secPerUnit +
+        pTier.steps[1].secPerUnit +
+        pTier.steps[2].secPerUnit +
+        pTier.steps[3].secPerUnit,
+      4
+    );
+
+    // Edit Pass 2 independently — Pass 1 must remain untouched
+    const th1Before = pTier.steps[0].secPerUnit;
+    const ss1Before = pTier.steps[1].secPerUnit;
+    q.processFlow[2].engineParams = {
+      ...q.processFlow[2].engineParams,
+      bwComponents: 25,
+    };
+    q.processFlow[3].engineParams = {
+      ...q.processFlow[3].engineParams,
+      ssParts: 12,
+      ssPinsToSolder: 60,
+    };
+
+    const editedCalc = calculateProcessFlowQuote(q, DEFAULT_STANDARDS);
+    const eTier = editedCalc.tiers[0];
+    expect(eTier.steps[0].secPerUnit).toBeCloseTo(th1Before, 6);
+    expect(eTier.steps[1].secPerUnit).toBeCloseTo(ss1Before, 6);
+    expect(eTier.steps[2].secPerUnit).toBeGreaterThan(th1Before);
+    expect(eTier.steps[3].secPerUnit).toBeGreaterThan(ss1Before);
+
+    // Edit quote-level Pass 1 — Pass 2 must remain untouched
+    const th2Before = eTier.steps[2].secPerUnit;
+    const ss2Before = eTier.steps[3].secPerUnit;
+    q.thruHole.bwComponents = 3;
+    q.waveSs.ssPinsToSolder = 4;
+
+    const quoteEditedCalc = calculateProcessFlowQuote(q, DEFAULT_STANDARDS);
+    const qTier = quoteEditedCalc.tiers[0];
+    expect(qTier.steps[0].secPerUnit).toBeLessThan(th1Before);
+    expect(qTier.steps[1].secPerUnit).toBeLessThan(ss1Before);
+    expect(qTier.steps[2].secPerUnit).toBeCloseTo(th2Before, 6);
+    expect(qTier.steps[3].secPerUnit).toBeCloseTo(ss2Before, 6);
+  });
+
+  it('supports independent duplicated SMT, after-wave, comp prep, inventory/smt_kit, and mech level scope', () => {
+    const q = structuredClone(SAMPLE_QUOTES[0]);
+    q.processFlow = buildFlowFromTypeIds([
+      'inventory',
+      'smt_kit',
+      'comp_prep',
+      'smt',
+      'after_wave',
+      'mech_assembly',
+    ]);
+
+    const invDup = duplicateProcessStep(q.processFlow, q.processFlow[0].id, q)!;
+    invDup.duplicatedStep.codeCountOverride = 5;
+    let flow = invDup.nextFlow.map((s) =>
+      s.id === invDup.duplicatedStep.id ? invDup.duplicatedStep : s
+    );
+
+    const smtKitStep = flow.find((s) => s.typeId === 'smt_kit')!;
+    const smtKitIns = insertNewProcessStepAt(flow, 'smt_kit', flow.length, q);
+    flow = smtKitIns.nextFlow.map((s) =>
+      s.id === smtKitIns.insertedStep.id ? { ...s, codeCountOverride: 3 } : s
+    );
+    expect(smtKitStep).toBeDefined();
+
+    const smtStep = flow.find((s) => s.typeId === 'smt')!;
+    const smtDup = duplicateProcessStep(flow, smtStep.id, q)!;
+    flow = smtDup.nextFlow.map((s) =>
+      s.id === smtDup.duplicatedStep.id
+        ? { ...s, engineParams: { ...s.engineParams, smtParts: 20, smtCodes: 4 } }
+        : s
+    );
+
+    const awStep = flow.find((s) => s.typeId === 'after_wave')!;
+    const awDup = duplicateProcessStep(flow, awStep.id, q)!;
+    flow = awDup.nextFlow.map((s) =>
+      s.id === awDup.duplicatedStep.id
+        ? { ...s, engineParams: { ...s.engineParams, awInstallParts: 15 } }
+        : s
+    );
+
+    const prepStep = flow.find((s) => s.typeId === 'comp_prep')!;
+    const prepDup = duplicateProcessStep(flow, prepStep.id, q)!;
+    flow = prepDup.nextFlow.map((s) =>
+      s.id === prepDup.duplicatedStep.id
+        ? { ...s, engineParams: { ...s.engineParams, preppedPartsPer: 20 } }
+        : s
+    );
+
+    const mechLevelId = q.mechanical.levels[0]?.id;
+    const mechStep = flow.find((s) => s.typeId === 'mech_assembly')!;
+    const mechDup = duplicateProcessStep(flow, mechStep.id, q)!;
+    flow = mechDup.nextFlow.map((s) =>
+      s.id === mechDup.duplicatedStep.id && mechLevelId
+        ? { ...s, engineParams: { mechLevelId } }
+        : s
+    );
+
+    q.processFlow = flow;
+    const res = calculateProcessFlowQuote(q, DEFAULT_STANDARDS);
+    const tier = res.tiers.find((t) => t.quoteQty > 0)!;
+
+    const smt2 = tier.steps.find((s) => s.stepId === smtDup.duplicatedStep.id)!;
+    const smt1 = tier.steps.find((s) => s.stepId === smtStep.id)!;
+    expect(smt2.subDetails?.length).toBeGreaterThan(0);
+    expect(smt2.secPerUnit).not.toBeCloseTo(smt1.secPerUnit, 2);
+
+    const inv2 = tier.steps.find((s) => s.stepId === invDup.duplicatedStep.id)!;
+    expect(inv2.secPerUnit).toBeGreaterThan(0);
+
+    const smtKit2 = tier.steps.find((s) => s.stepId === smtKitIns.insertedStep.id)!;
+    expect(smtKit2.secPerUnit).toBeGreaterThan(0);
+
+    // Ensure buildProcessWhatIfScenario shifts complexity on independent engineParams too
+    const harder = buildProcessWhatIfScenario(q, DEFAULT_STANDARDS, {
+      label: 'Harder',
+      complexityShift: 1,
+    });
+    const hardSmt2 = harder.tiers
+      .find((t) => t.quoteQty > 0)!
+      .steps.find((s) => s.stepId === smtDup.duplicatedStep.id)!;
+    expect(hardSmt2.secPerUnit).toBeGreaterThanOrEqual(smt2.secPerUnit);
   });
 });

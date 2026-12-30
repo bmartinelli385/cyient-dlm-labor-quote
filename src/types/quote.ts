@@ -779,6 +779,75 @@ export type ProcessStepTypeId =
 export type ProcessValueClass = 'VA' | 'NVA';
 export type ProcessCalcMode = 'engine' | 'manual';
 
+export interface ProcessStepEngineParams {
+  // SMT
+  smtMachineBuild?: boolean;
+  smtCodes?: number;
+  smtParts?: number;
+  smtSides?: 1 | 2;
+  smtComplexity?: ComplexityLevel;
+  smtXrayParts?: number;
+  smtHandSolder?: boolean;
+  smtHandSolderParts?: number;
+  smtHandSolderComplexity?: ComplexityLevel;
+
+  // Thru-Hole B/W
+  bwCodes?: number;
+  bwComponents?: number;
+  bwSides?: 1 | 2;
+  bwComplexity?: ComplexityLevel;
+
+  // Component Prep
+  preppedCodes?: number;
+  preppedPartsPer?: number;
+  preppedMilSpecPartsPer?: number;
+
+  // Wave & Selective Solder
+  waveSides?: 1 | 2;
+  waveFixtures?: boolean;
+  ssSides?: 1 | 2;
+  ssParts?: number;
+  ssPinsToSolder?: number;
+  ssComplexity?: ComplexityLevel;
+
+  // After-Wave
+  awTrimTouchUpParts?: number;
+  awHandSolderParts?: number;
+  awInstallParts?: number;
+  awAdditionalSecPerUnit?: number;
+  awComplexity?: ComplexityLevel;
+
+  // Secondary Ops / Conformal Coating
+  conformalCoating?: boolean;
+  coatingMaterial?: CoatingMaterial;
+  coatingSides?: 1 | 2;
+  maskedAreas?: number;
+
+  // Depanel
+  routeTabs?: number;
+  rails?: number;
+
+  // Wash
+  washComplexity?: ComplexityLevel;
+  additionalManualWashSec?: number;
+
+  // Labeling / Packaging
+  labels?: number;
+  additionalPackOutSec?: number;
+
+  // Test
+  ictTimeMin?: number;
+  fctTimeMin?: number;
+  testComplexity?: ComplexityLevel;
+  fpNets?: number;
+  fpTestTimeAddSec?: number;
+  fpComplexity?: ComplexityLevel;
+  programTimeMin?: number;
+
+  // Mechanical Assembly ('ALL' or specific MechanicalLevel.id)
+  mechLevelId?: string;
+}
+
 export interface ProcessStepInstance {
   id: string;
   typeId: ProcessStepTypeId;
@@ -801,6 +870,7 @@ export interface ProcessStepInstance {
   applyTraceability: boolean;
   timeMultiplier: number;
   notes: string;
+  engineParams?: ProcessStepEngineParams;
 }
 
 export interface ProcessStepSubDetail {
