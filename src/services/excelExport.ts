@@ -1,5 +1,6 @@
 import * as XLSX from 'xlsx';
 import type {
+  ProcessFlowCalculationResult,
   ProcessStandards,
   QuoteCalculationResult,
   QuoteRecord,
@@ -12,46 +13,50 @@ function safeFileSegment(s: string): string {
 export function exportQuoteToExcel(
   quote: QuoteRecord,
   calc: QuoteCalculationResult,
+  flowCalc: ProcessFlowCalculationResult,
   standards: ProcessStandards
 ): void {
   const wb = XLSX.utils.book_new();
 
   // Sheet 1: Quote Summary
   const summaryRows: unknown[][] = [
-    [standards.branding.companyName, standards.branding.appSubtitle],
+    [standards.branding.companyName, `${standards.branding.appSubtitle} — Process Flow Report`],
     ['Quote Number', quote.quoteNumber, 'Status', quote.status],
-    ['Customer', quote.customer, 'Part Number', quote.partNumber],
-    ['Assembly Rev', quote.assemblyRev, 'BOM Rev', quote.bomRev],
+    ['Customer', quote.customer, 'Product Name', quote.productName || ''],
+    ['Part Number', quote.partNumber, 'Assembly Rev / BOM Rev', `Rev ${quote.assemblyRev} / BOM ${quote.bomRev}`],
     ['Quote Needed By', quote.quoteNeededBy, 'AS9102 FAI', quote.as9102FaiRequired ? 'Yes' : 'No'],
     ['IPC Class', `Class ${quote.ipcClass}`, 'Traceability Level', quote.traceabilityLevel],
-    ['Board Area (mm²)', Number(calc.boardAreaMm2.toFixed(1)), 'Panel Area (mm²)', Number(calc.panelAreaMm2.toFixed(1))],
-    ['Panel Qty', quote.panelQty, 'Wash Basket Max Boards', calc.maxBoardsPerWashBasket],
-    ['Global Difficulty Factor', quote.overrides.globalDifficultyFactor, 'Active Overrides', calc.overrideCount],
+    ['Process Steps', `${flowCalc.activeStepCount} total / ${flowCalc.laborStepCount} labor ON`, 'VA / NVA Steps', `${flowCalc.vaStepCount} VA / ${flowCalc.nvaStepCount} NVA`],
+    ['Board Area (mm²)', Number(flowCalc.boardAreaMm2.toFixed(1)), 'Panel Area (mm²)', Number(flowCalc.panelAreaMm2.toFixed(1))],
+    ['Panel Qty', quote.panelQty, 'Wash Basket Max Boards', flowCalc.maxBoardsPerWashBasket],
+    ['Global Difficulty Factor', quote.overrides.globalDifficultyFactor, 'Active Overrides', flowCalc.overrideCount],
     [''],
-    ['QUANTITY TIER SUMMARY'],
+    ['ORDER & KIT TIER SUMMARY (WITH VA / NVA BREAKOUT)'],
     [
       'Tier',
       'Order Qty',
       'Kit Qty',
       '# of Kits',
       'Panel Divisible?',
-      'Std Labor Hrs/Unit',
-      'Direct Std Cost/Unit ($)',
-      'Test/Prog Hrs/Unit',
-      'Test/Prog Cost/Unit ($)',
-      'Mfg OH Cost/Unit ($)',
+      'VA Hrs/Unit',
+      'NVA Hrs/Unit',
+      'VA %',
+      'Std Direct $/U',
+      'Test/Prog $/U',
+      'Mfg OH $/U',
       'Burdened Labor/Unit ($)',
       'Burdened Order Total ($)',
     ],
-    ...calc.tiers.map((t) => [
+    ...flowCalc.tiers.map((t) => [
       t.label,
       t.quoteQty,
       t.effectiveKitQty,
       Number(t.kitCount.toFixed(2)),
       t.panelDivisibleWarning ? 'WARNING' : 'OK',
-      Number(t.stdLaborHrsPerUnit.toFixed(4)),
+      Number(t.vaHrsPerUnit.toFixed(4)),
+      Number(t.nvaHrsPerUnit.toFixed(4)),
+      Number(t.vaPct.toFixed(1)),
       Number(t.stdLaborCostPerUnit.toFixed(2)),
-      Number(t.testProgHrsPerUnit.toFixed(4)),
       Number(t.testProgCostPerUnit.toFixed(2)),
       Number(t.mfgOhCostPerUnit.toFixed(2)),
       Number(t.totalBurdenedLaborPerUnit.toFixed(2)),
@@ -65,50 +70,81 @@ export function exportQuoteToExcel(
   ];
   const wsSummary = XLSX.utils.aoa_to_sheet(summaryRows);
   wsSummary['!cols'] = [
-    { wch: 24 }, { wch: 16 }, { wch: 14 }, { wch: 12 }, { wch: 16 }, { wch: 16 },
-    { wch: 20 }, { wch: 16 }, { wch: 18 }, { wch: 18 }, { wch: 20 }, { wch: 22 },
+    { wch: 24 }, { wch: 16 }, { wch: 16 }, { wch: 12 }, { wch: 16 }, { wch: 14 },
+    { wch: 14 }, { wch: 10 }, { wch: 16 }, { wch: 16 }, { wch: 14 }, { wch: 22 }, { wch: 22 },
   ];
   XLSX.utils.book_append_sheet(wb, wsSummary, 'Quote Summary');
 
-  // Sheet 2: Department Times & Costs
-  const allTiers = [calc.controlTier, ...calc.tiers];
-  const deptHeader: unknown[] = ['Department', 'Group', 'Category', 'Hourly Rate ($)', 'LC %', 'IPC', 'Trace'];
+  // Sheet 2: Process Flow & Labor
+  const allTiers = [flowCalc.controlTier, ...flowCalc.tiers];
+  const flowHeader: unknown[] = [
+    'Op #', 'Process Step', 'Stage', 'Apply Labor', 'VA / NVA', 'Calc Mode',
+    'Setup (min/kit)', 'Run (sec/u)', 'Rate ($/hr)', 'LC %', 'IPC', 'Trace',
+  ];
   for (const t of allTiers) {
-    deptHeader.push(`${t.label} (Sec/Unit)`, `${t.label} ($/Unit)`);
+    flowHeader.push(`${t.label} (Sec/Unit)`, `${t.label} (Direct $/U)`);
   }
-  const deptRows: unknown[][] = [deptHeader];
-  for (let i = 0; i < calc.controlTier.departments.length; i++) {
-    const cd = calc.controlTier.departments[i];
+  flowHeader.push('Notes');
+
+  const flowRows: unknown[][] = [flowHeader];
+  for (let i = 0; i < quote.processFlow.length; i++) {
+    const inst = quote.processFlow[i];
+    const ctrlRes = flowCalc.controlTier.steps[i];
     const row: unknown[] = [
-      cd.label,
-      cd.group,
-      cd.category,
-      cd.hourlyRate,
-      Number((cd.learningCurve * 100).toFixed(1)),
-      cd.ipcFactor,
-      cd.traceFactor,
+      `OP-${inst.opNumber}`,
+      inst.label,
+      inst.stage,
+      inst.applyLabor ? 'Yes' : 'No',
+      inst.valueClass,
+      inst.calcMode,
+      inst.setupMinPerLot,
+      inst.runSecPerUnit,
+      ctrlRes?.hourlyRate ?? inst.hourlyRateOverride ?? 60,
+      ctrlRes?.applyLearningCurve ? Number((ctrlRes.learningCurve * 100).toFixed(1)) : 'Fixed',
+      ctrlRes?.ipcFactor ?? 1,
+      ctrlRes?.traceFactor ?? 1,
     ];
     for (const t of allTiers) {
-      const td = t.departments[i];
-      row.push(Number(td.secPerUnit.toFixed(2)), Number(td.costPerUnit.toFixed(4)));
+      const sRes = t.steps[i];
+      row.push(
+        Number((sRes?.secPerUnit ?? 0).toFixed(2)),
+        Number((sRes?.directCostPerUnit ?? 0).toFixed(4))
+      );
     }
-    deptRows.push(row);
+    row.push(inst.notes);
+    flowRows.push(row);
   }
-  const totalRow: unknown[] = ['TOTAL BURDENED LABOR', '', '', '', '', '', ''];
+
+  const pad = ['', '', '', '', '', '', '', '', '', '', ''];
+  const vaRow: unknown[] = ['VALUE-ADDED (VA) SUBTOTAL', ...pad];
+  const nvaRow: unknown[] = ['NON-VALUE-ADDED (NVA) SUBTOTAL', ...pad];
+  const directRow: unknown[] = ['TOTAL DIRECT LABOR (STD + TEST)', ...pad];
+  const ohRow: unknown[] = [`MFG OVERHEAD (${flowCalc.controlTier.mfgOhRate}x)`, ...pad];
+  const totalRow: unknown[] = ['TOTAL BURDENED LABOR / UNIT', ...pad];
+
   for (const t of allTiers) {
+    vaRow.push(Number(t.vaSecPerUnit.toFixed(2)), Number(t.vaDirectCostPerUnit.toFixed(4)));
+    nvaRow.push(Number(t.nvaSecPerUnit.toFixed(2)), Number(t.nvaDirectCostPerUnit.toFixed(4)));
+    directRow.push(
+      Number((t.stdLaborSecPerUnit + t.testProgSecPerUnit).toFixed(2)),
+      Number((t.stdLaborCostPerUnit + t.testProgCostPerUnit).toFixed(4))
+    );
+    ohRow.push('', Number(t.mfgOhCostPerUnit.toFixed(4)));
     totalRow.push(
       Number((t.stdLaborSecPerUnit + t.testProgSecPerUnit).toFixed(2)),
       Number(t.totalBurdenedLaborPerUnit.toFixed(2))
     );
   }
-  deptRows.push(totalRow);
+  flowRows.push([], vaRow, nvaRow, directRow, ohRow, totalRow);
 
-  const wsDepts = XLSX.utils.aoa_to_sheet(deptRows);
-  wsDepts['!cols'] = [
-    { wch: 26 }, { wch: 18 }, { wch: 10 }, { wch: 14 }, { wch: 8 }, { wch: 6 }, { wch: 7 },
+  const wsFlow = XLSX.utils.aoa_to_sheet(flowRows);
+  wsFlow['!cols'] = [
+    { wch: 10 }, { wch: 28 }, { wch: 14 }, { wch: 12 }, { wch: 10 }, { wch: 10 },
+    { wch: 14 }, { wch: 12 }, { wch: 12 }, { wch: 8 }, { wch: 6 }, { wch: 7 },
     ...allTiers.flatMap(() => [{ wch: 16 }, { wch: 16 }]),
+    { wch: 30 },
   ];
-  XLSX.utils.book_append_sheet(wb, wsDepts, 'Dept Times & Costs');
+  XLSX.utils.book_append_sheet(wb, wsFlow, 'Process Flow & Labor');
 
   // Sheet 3: Mechanical Breakdown
   const mechRows: unknown[][] = [

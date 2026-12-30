@@ -1,4 +1,5 @@
 import type { QuoteRecord } from '../types/quote';
+import { buildFlowFromTypeIds } from './processCatalog';
 
 /**
  * Sample realistic quote modeled directly on Labor_Quote_Sheet_REV_3.8.4.xlsm
@@ -10,6 +11,7 @@ export const SAMPLE_QUOTES: QuoteRecord[] = [
     id: 'qt_horiba_sample',
     quoteNumber: 'CLQ-2026-0001',
     customer: 'Horiba',
+    productName: 'Optical Gas Analyzer Control Module',
     partNumber: '5500401826~RoHS',
     assemblyRev: 'C',
     bomRev: '1',
@@ -105,6 +107,8 @@ export const SAMPLE_QUOTES: QuoteRecord[] = [
       enabled: true,
       complexity: 2,
       totalTestTimeMin: 3.5,
+      ictTimeMin: 1.5,
+      fctTimeMin: 2.0,
       flyingProbe: true,
       fpComplexity: 2,
       fpNets: 180,
@@ -277,6 +281,31 @@ export const SAMPLE_QUOTES: QuoteRecord[] = [
     },
 
     bomItems: [],
+    processFlow: buildFlowFromTypeIds([
+      'recv_cots',
+      'recv_drawing',
+      'inventory',
+      'smt_kit',
+      'th_kit',
+      'mech_kit',
+      'comp_prep',
+      'board_prep_uid',
+      'smt',
+      'th_insertion_bw',
+      'wave',
+      'depanel_router',
+      'wash_machine',
+      'after_wave',
+      'labeling',
+      'test_fpt',
+      'test_programming',
+      'test_fct',
+      'mech_assembly',
+      'mech_test',
+      'final_inspection',
+      'packaging',
+      'shipping',
+    ]),
     revisions: [],
   },
 ];

@@ -1,4 +1,5 @@
 import { createBlankQuote, DEFAULT_API_CONFIG, DEFAULT_STANDARDS } from '../data/defaultStandards';
+import { deriveInitialProcessFlowFromQuote } from '../data/processCatalog';
 import { SAMPLE_QUOTES } from '../data/sampleQuotes';
 import type {
   ApiConfig,
@@ -89,10 +90,11 @@ export function normalizeQuote(raw: Partial<QuoteRecord>): QuoteRecord {
         .map((it, idx) => normalizeBomItem(it, idx))
     : [];
 
-  return {
+  const merged: QuoteRecord = {
     ...base,
     ...raw,
     id: typeof raw.id === 'string' && raw.id ? raw.id : base.id,
+    productName: typeof raw.productName === 'string' ? raw.productName : '',
     qtyTiers:
       Array.isArray(raw.qtyTiers) && raw.qtyTiers.length > 0 ? raw.qtyTiers : base.qtyTiers,
     smt: { ...base.smt, ...(raw.smt ?? {}) },
@@ -131,8 +133,18 @@ export function normalizeQuote(raw: Partial<QuoteRecord>): QuoteRecord {
       departments: { ...(raw.overrides?.departments ?? {}) },
     },
     bomItems,
+    processFlow:
+      Array.isArray(raw.processFlow) && raw.processFlow.length > 0
+        ? raw.processFlow
+        : [],
     revisions: Array.isArray(raw.revisions) ? raw.revisions : [],
   };
+
+  if (merged.processFlow.length === 0) {
+    merged.processFlow = deriveInitialProcessFlowFromQuote(merged);
+  }
+
+  return merged;
 }
 
 export interface DesktopServerInfo {

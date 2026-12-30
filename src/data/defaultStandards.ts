@@ -7,6 +7,7 @@ import type {
   ProcessStandards,
   QuoteRecord,
 } from '../types/quote';
+import { buildFlowFromTypeIds } from './processCatalog';
 
 export const MECHANICAL_CATEGORIES: MechanicalCategory[] = [
   'Rail & Panel Assembly',
@@ -334,6 +335,7 @@ export function createBlankQuote(standards: ProcessStandards, existingCount = 0)
     id: makeId('qt'),
     quoteNumber: `${standards.branding.quotePrefix}-${year}-${num}`,
     customer: '',
+    productName: '',
     partNumber: '',
     assemblyRev: 'A',
     bomRev: '1',
@@ -429,6 +431,8 @@ export function createBlankQuote(standards: ProcessStandards, existingCount = 0)
       enabled: false,
       complexity: 1,
       totalTestTimeMin: 0,
+      ictTimeMin: 0,
+      fctTimeMin: 0,
       flyingProbe: false,
       fpComplexity: 1,
       fpNets: 0,
@@ -479,6 +483,16 @@ export function createBlankQuote(standards: ProcessStandards, existingCount = 0)
     },
 
     bomItems: [],
+    processFlow: buildFlowFromTypeIds([
+      'recv_cots',
+      'inventory',
+      'smt_kit',
+      'smt',
+      'labeling',
+      'final_inspection',
+      'packaging',
+      'shipping',
+    ]),
     revisions: [],
   };
 }

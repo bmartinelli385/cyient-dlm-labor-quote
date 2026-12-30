@@ -16,7 +16,7 @@ import type {
   QuoteStatus,
 } from '../types/quote';
 import { fmtCurrency, fmtDate, fmtNumber } from '../utils/format';
-import { calculateQuote } from '../utils/quoteEngine';
+import { calculateProcessFlowQuote } from '../utils/processFlowEngine';
 
 interface QuoteLibraryViewProps {
   quotes: QuoteRecord[];
@@ -141,9 +141,9 @@ export function QuoteLibraryView({
               <tr className="bg-[#F8FAFB] border-b border-[#E2E5E9] text-[11px] font-bold uppercase tracking-wider text-[#53565A]">
                 <th className="py-3 px-4">Quote #</th>
                 <th className="py-3 px-4">Customer</th>
-                <th className="py-3 px-4">Part # / Rev</th>
+                <th className="py-3 px-4">Product / Part # / Rev</th>
                 <th className="py-3 px-4">Status</th>
-                <th className="py-3 px-4 text-right">Primary Tier</th>
+                <th className="py-3 px-4 text-right">Primary Tier &amp; VA%</th>
                 <th className="py-3 px-4 text-right">Burdened / Unit</th>
                 <th className="py-3 px-4 text-right">NRE Price</th>
                 <th className="py-3 px-4">Updated</th>
@@ -159,8 +159,9 @@ export function QuoteLibraryView({
                 </tr>
               ) : (
                 filtered.map((q) => {
-                  const calc = calculateQuote(q, standards);
-                  const primaryTier = calc.tiers.find((t) => t.quoteQty > 0) ?? calc.controlTier;
+                  const flowCalc = calculateProcessFlowQuote(q, standards);
+                  const primaryTier =
+                    flowCalc.tiers.find((t) => t.quoteQty > 0) ?? flowCalc.controlTier;
                   const isActive = q.id === activeQuoteId;
                   return (
                     <tr
@@ -184,9 +185,17 @@ export function QuoteLibraryView({
                         {q.customer || <span className="text-slate-400 italic">Untitled</span>}
                       </td>
                       <td className="py-3 px-4">
-                        <div className="font-mono text-xs text-[#373A3D]">{q.partNumber || '—'}</div>
+                        {q.productName && (
+                          <div className="text-xs font-semibold text-[#373A3D] truncate max-w-[240px]">
+                            {q.productName}
+                          </div>
+                        )}
+                        <div className="font-mono text-xs text-[#007377]">{q.partNumber || '—'}</div>
                         <div className="text-[11px] text-[#53565A]">
-                          Assy Rev {q.assemblyRev || '—'} • BOM Rev {q.bomRev || '—'} • IPC-{q.ipcClass}
+                          Assy Rev {q.assemblyRev || '—'} • BOM Rev {q.bomRev || '—'} • IPC-{q.ipcClass} •{' '}
+                          <span className="font-semibold text-[#373A3D]">
+                            {flowCalc.activeStepCount} steps
+                          </span>
                         </div>
                       </td>
                       <td className="py-3 px-4">
@@ -204,15 +213,18 @@ export function QuoteLibraryView({
                       </td>
                       <td className="py-3 px-4 text-right font-mono text-xs text-[#373A3D]">
                         {primaryTier.quoteQty.toLocaleString()} pcs
-                        <div className="text-[11px] text-[#53565A]">
-                          {fmtNumber(primaryTier.stdLaborHrsPerUnit + primaryTier.testProgHrsPerUnit, 3)} hrs/u
+                        <div className="text-[11px] text-[#53565A] flex items-center justify-end gap-1.5 mt-0.5">
+                          <span>{fmtNumber(primaryTier.stdLaborHrsPerUnit + primaryTier.testProgHrsPerUnit, 3)} hrs/u</span>
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold">
+                            VA {primaryTier.vaPct.toFixed(0)}%
+                          </span>
                         </div>
                       </td>
                       <td className="py-3 px-4 text-right font-mono text-xs font-semibold text-[#373A3D]">
                         {fmtCurrency(primaryTier.totalBurdenedLaborPerUnit)}
                       </td>
                       <td className="py-3 px-4 text-right font-mono text-xs text-[#373A3D]">
-                        {fmtCurrency(calc.nre.nrePrice)}
+                        {fmtCurrency(flowCalc.nre.nrePrice)}
                       </td>
                       <td className="py-3 px-4 text-xs text-[#53565A]">{fmtDate(q.updatedAt)}</td>
                       <td className="py-3 px-4">

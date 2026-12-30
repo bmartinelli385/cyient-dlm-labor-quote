@@ -1,29 +1,37 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-  BarChart3,
-  Calculator,
   CheckCircle2,
   ClipboardList,
   DollarSign,
   FileSpreadsheet,
   FolderKanban,
+  GitBranch,
   HardDrive,
   History,
+  Info,
   Plus,
   Printer,
   Save,
   Settings,
+  Workflow,
   Wrench,
 } from 'lucide-react';
 import { BomAnalyzerView } from './components/BomAnalyzerView';
-import { BreakdownAndWhatIfView } from './components/BreakdownAndWhatIfView';
 import { MechanicalBuilderView } from './components/MechanicalBuilderView';
 import { NreView } from './components/NreView';
 import { PrintReportModal } from './components/PrintReportModal';
+import { ProcessDefinitionView } from './components/ProcessDefinitionView';
+import { ProcessFlowWorkspaceView } from './components/ProcessFlowWorkspaceView';
 import { ProcessStandardsView } from './components/ProcessStandardsView';
-import { QuoteBuilderView } from './components/QuoteBuilderView';
 import { QuoteLibraryView } from './components/QuoteLibraryView';
+import { QuoteSetupView } from './components/QuoteSetupView';
 import { createBlankQuote, DEFAULT_API_CONFIG, DEFAULT_STANDARDS, makeId } from './data/defaultStandards';
+import {
+  createProcessStepInstance,
+  PROCESS_STEP_CATALOG,
+  renumberProcessFlow,
+  syncQuoteFlagsFromProcessFlow,
+} from './data/processCatalog';
 import { SAMPLE_QUOTES } from './data/sampleQuotes';
 import { dataService, type DesktopServerInfo } from './services/dataService';
 import { exportQuoteToExcel } from './services/excelExport';
@@ -31,23 +39,26 @@ import type {
   ApiConfig,
   PartCacheEntry,
   ProcessStandards,
+  ProcessStepTypeId,
   QuoteRecord,
   QuoteRevisionSnapshot,
   QuoteStatus,
 } from './types/quote';
+import { calculateProcessFlowQuote } from './utils/processFlowEngine';
 import { calculateQuote } from './utils/quoteEngine';
 
 type ActiveTab =
-  | 'library'
-  | 'builder'
-  | 'mechanical'
+  | 'setup'
+  | 'define'
   | 'bom'
-  | 'breakdown'
+  | 'flow'
   | 'nre'
+  | 'mechanical'
+  | 'library'
   | 'standards';
 
 export function App() {
-  const [activeTab, setActiveTab] = useState<ActiveTab>('builder');
+  const [activeTab, setActiveTab] = useState<ActiveTab>('flow');
   const [desktopInfo, setDesktopInfo] = useState<DesktopServerInfo>({ available: false });
   const [standards, setStandards] = useState<ProcessStandards>(() =>
     structuredClone(DEFAULT_STANDARDS)
@@ -118,6 +129,11 @@ export function App() {
     return calculateQuote(activeQuote, standards);
   }, [activeQuote, standards]);
 
+  const flowCalc = useMemo(() => {
+    if (!activeQuote) return null;
+    return calculateProcessFlowQuote(activeQuote, standards);
+  }, [activeQuote, standards]);
+
   const updateActiveQuote = (updater: (q: QuoteRecord) => QuoteRecord) => {
     if (!activeQuote) return;
     setQuotes((prev) =>
@@ -141,7 +157,7 @@ export function App() {
   };
 
   const handleSaveRevision = async () => {
-    if (!activeQuote || !calc) return;
+    if (!activeQuote || !flowCalc) return;
     const nextIdx = activeQuote.revisions.length + 1;
     const note = window.prompt(
       `Snapshot note for Rev ${activeQuote.assemblyRev}.${nextIdx}:`,
@@ -149,7 +165,7 @@ export function App() {
     );
     if (note === null) return;
 
-    const primary = calc.tiers.find((t) => t.quoteQty > 0) ?? calc.controlTier;
+    const primary = flowCalc.tiers.find((t) => t.quoteQty > 0) ?? flowCalc.controlTier;
     const { revisions: _ignore, ...snapshot } = activeQuote;
     void _ignore;
     const rev: QuoteRevisionSnapshot = {
@@ -159,7 +175,7 @@ export function App() {
       note,
       summaryHrsUnit: primary.stdLaborHrsPerUnit + primary.testProgHrsPerUnit,
       summaryBurdenedUnit: primary.totalBurdenedLaborPerUnit,
-      summaryNrePrice: calc.nre.nrePrice,
+      summaryNrePrice: flowCalc.nre.nrePrice,
       snapshot: structuredClone(snapshot),
     };
 
@@ -190,7 +206,7 @@ export function App() {
     const next = [q, ...quotes];
     setQuotes(next);
     setActiveQuoteId(q.id);
-    setActiveTab('builder');
+    setActiveTab('setup');
     setDirty(false);
     void dataService.saveQuotes(next);
     notify(`Created ${q.quoteNumber}.`);
@@ -250,9 +266,29 @@ export function App() {
     );
     setQuotes(next);
     setActiveQuoteId(quoteId);
-    setActiveTab('builder');
+    setActiveTab('flow');
     void dataService.saveQuotes(next);
     notify(`Restored ${revision.revisionLabel}.`);
+  };
+
+  const handleApplyBomProcessSteps = (stepTypes: ProcessStepTypeId[]) => {
+    const orderMap = new Map(PROCESS_STEP_CATALOG.map((item) => [item.typeId, item.orderIndex]));
+    updateActiveQuote((q) => {
+      const existing = (q.processFlow ?? []).map((s) =>
+        stepTypes.includes(s.typeId) ? { ...s, applyLabor: true } : s
+      );
+      const present = new Set(existing.map((s) => s.typeId));
+      const added = stepTypes
+        .filter((t) => !present.has(t))
+        .map((t) => createProcessStepInstance(t, 0));
+      const merged = [...existing, ...added].sort((a, b) => {
+        const oa = orderMap.get(a.typeId) ?? 999;
+        const ob = orderMap.get(b.typeId) ?? 999;
+        return oa - ob;
+      });
+      const renumbered = renumberProcessFlow(merged);
+      return syncQuoteFlagsFromProcessFlow(q, renumbered);
+    });
   };
 
   const handleSaveStandards = (next: ProcessStandards) => {
@@ -270,17 +306,21 @@ export function App() {
     void dataService.saveApiConfig(next);
   };
 
-  const navItems: Array<{ id: ActiveTab; label: string; icon: typeof Calculator }> = [
+  const workflowNavItems: Array<{ id: ActiveTab; label: string; icon: typeof Info }> = [
+    { id: 'setup', label: '1. Basic Info', icon: Info },
+    { id: 'define', label: '2. Process Definition', icon: GitBranch },
+    { id: 'bom', label: '3. BOM Analyzer', icon: ClipboardList },
+    { id: 'flow', label: '4. Flow & Labor', icon: Workflow },
+    { id: 'nre', label: '5. NRE & Export', icon: DollarSign },
+  ];
+
+  const utilityNavItems: Array<{ id: ActiveTab; label: string; icon: typeof Info }> = [
+    { id: 'mechanical', label: 'Mechanical Builder', icon: Wrench },
     { id: 'library', label: 'Quote Library', icon: FolderKanban },
-    { id: 'builder', label: 'Quote Builder', icon: Calculator },
-    { id: 'mechanical', label: 'Mechanical / Box Build', icon: Wrench },
-    { id: 'bom', label: 'BOM Analyzer', icon: ClipboardList },
-    { id: 'breakdown', label: 'Depts & What-If', icon: BarChart3 },
-    { id: 'nre', label: 'NRE Estimator', icon: DollarSign },
     { id: 'standards', label: 'Standards & Settings', icon: Settings },
   ];
 
-  if (!loaded || !activeQuote || !calc) {
+  if (!loaded || !activeQuote || !calc || !flowCalc) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[#F4F5F6] text-[#373A3D]">
         <div className="text-center space-y-2">
@@ -310,8 +350,10 @@ export function App() {
             </div>
             <div className="hidden xl:flex items-center gap-2 ml-4 pl-4 border-l border-white/15 text-xs">
               <span className="font-mono font-bold text-[#66D1D8]">{activeQuote.quoteNumber}</span>
-              <span className="text-slate-300 truncate max-w-[200px]">
-                {activeQuote.customer || 'Untitled'} • {activeQuote.partNumber || 'No Part #'}
+              <span className="text-slate-300 truncate max-w-[320px]">
+                {activeQuote.customer || 'Untitled'}
+                {activeQuote.productName ? ` • ${activeQuote.productName}` : ''} •{' '}
+                {activeQuote.partNumber || 'No Part #'}
               </span>
               {dirty && (
                 <span className="px-1.5 py-0.5 rounded bg-amber-400/20 text-amber-300 text-[10px] font-bold">
@@ -355,7 +397,7 @@ export function App() {
             </button>
             <button
               onClick={() => {
-                exportQuoteToExcel(activeQuote, calc, standards);
+                exportQuoteToExcel(activeQuote, calc, flowCalc, standards);
                 notify('Excel workbook downloaded.');
               }}
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-semibold cursor-pointer transition"
@@ -375,61 +417,69 @@ export function App() {
 
         {/* Navigation Tab Bar */}
         <nav className="bg-[#2F3235] border-t border-white/10">
-          <div className="max-w-[1600px] mx-auto px-4 flex overflow-x-auto gap-1 py-1">
-            {navItems.map((item) => {
-              const Icon = item.icon;
-              const active = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  onClick={() => setActiveTab(item.id)}
-                  className={`px-3.5 py-1.5 rounded-md text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition ${
-                    active
-                      ? 'bg-[#009CA6] text-white shadow-xs'
-                      : 'text-slate-300 hover:text-white hover:bg-white/10'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5" />
-                  {item.label}
-                  {item.id === 'bom' && activeQuote.bomItems.length > 0 && (
-                    <span className="ml-1 px-1.5 py-0.2 rounded-full text-[10px] bg-white/20 font-mono">
-                      {activeQuote.bomItems.length}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
+          <div className="max-w-[1600px] mx-auto px-4 flex overflow-x-auto items-center justify-between gap-2 py-1">
+            <div className="flex items-center gap-1">
+              {workflowNavItems.map((item) => {
+                const Icon = item.icon;
+                const active = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    onClick={() => setActiveTab(item.id)}
+                    className={`px-3 py-1.5 rounded-md text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition ${
+                      active
+                        ? 'bg-[#009CA6] text-white shadow-xs'
+                        : 'text-slate-300 hover:text-white hover:bg-white/10'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                    {item.label}
+                    {item.id === 'define' && (
+                      <span className="ml-0.5 px-1.5 py-0.2 rounded-full text-[10px] bg-white/20 font-mono">
+                        {flowCalc.activeStepCount}
+                      </span>
+                    )}
+                    {item.id === 'bom' && activeQuote.bomItems.length > 0 && (
+                      <span className="ml-0.5 px-1.5 py-0.2 rounded-full text-[10px] bg-white/20 font-mono">
+                        {activeQuote.bomItems.length}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="flex items-center gap-1 pl-2 border-l border-white/15 shrink-0">
+              {utilityNavItems.map((item) => {
+                const Icon = item.icon;
+                const active = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    onClick={() => setActiveTab(item.id)}
+                    className={`px-3 py-1.5 rounded-md text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition ${
+                      active
+                        ? 'bg-[#009CA6] text-white shadow-xs'
+                        : 'text-slate-300 hover:text-white hover:bg-white/10'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                    {item.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </nav>
       </header>
 
       {/* Main Content */}
       <main className="no-print flex-1 max-w-[1600px] w-full mx-auto px-4 py-5">
-        {activeTab === 'library' && (
-          <QuoteLibraryView
-            quotes={quotes}
-            activeQuoteId={activeQuote.id}
-            standards={standards}
-            onOpenQuote={(id) => {
-              setActiveQuoteId(id);
-              setActiveTab('builder');
-            }}
-            onNewQuote={handleNewQuote}
-            onCloneQuote={handleCloneQuote}
-            onDeleteQuote={handleDeleteQuote}
-            onUpdateStatus={handleUpdateStatus}
-            onRestoreRevision={handleRestoreRevision}
-          />
-        )}
-
-        {activeTab === 'builder' && (
-          <QuoteBuilderView
+        {activeTab === 'setup' && (
+          <QuoteSetupView
             quote={activeQuote}
-            calc={calc}
+            flowCalc={flowCalc}
             standards={standards}
             onChange={updateActiveQuote}
-            onNewQuote={handleNewQuote}
-            onJumpToMechanical={() => setActiveTab('mechanical')}
             onResetOverrides={() =>
               updateActiveQuote((q) => ({
                 ...q,
@@ -455,17 +505,27 @@ export function App() {
                     })),
                   })),
                 },
+                processFlow: (q.processFlow ?? []).map((s) => ({
+                  ...s,
+                  hourlyRateOverride: null,
+                  learningCurveOverride: null,
+                  timeMultiplier: 1,
+                })),
               }))
             }
+            onContinueToProcess={() => setActiveTab('define')}
+            onSkipToBom={() => setActiveTab('bom')}
           />
         )}
 
-        {activeTab === 'mechanical' && (
-          <MechanicalBuilderView
+        {activeTab === 'define' && (
+          <ProcessDefinitionView
             quote={activeQuote}
-            calc={calc}
-            standards={standards}
             onChange={updateActiveQuote}
+            onBackToSetup={() => setActiveTab('setup')}
+            onContinueToBom={() => setActiveTab('bom')}
+            onContinueToFlow={() => setActiveTab('flow')}
+            onNotify={notify}
           />
         )}
 
@@ -479,12 +539,59 @@ export function App() {
             onChangeQuote={updateActiveQuote}
             onUpdatePartCache={handleSavePartCache}
             onSaveStandards={handleSaveStandards}
+            onApplyBomProcessSteps={handleApplyBomProcessSteps}
+            onContinueToFlow={() => setActiveTab('flow')}
             onNotify={notify}
           />
         )}
 
-        {activeTab === 'breakdown' && (
-          <BreakdownAndWhatIfView
+        {activeTab === 'flow' && (
+          <ProcessFlowWorkspaceView
+            quote={activeQuote}
+            flowCalc={flowCalc}
+            standards={standards}
+            onChange={updateActiveQuote}
+            onResetOverrides={() =>
+              updateActiveQuote((q) => ({
+                ...q,
+                overrides: {
+                  presetId: 'normal',
+                  globalLearningCurve: null,
+                  globalDifficultyFactor: 1.0,
+                  mfgOhRate: null,
+                  nreOhRate: null,
+                  nreBlendedRate: null,
+                  nreMarkupPct: null,
+                  baseTimes: {},
+                  departments: {},
+                },
+                mechanical: {
+                  ...q.mechanical,
+                  levels: q.mechanical.levels.map((l) => ({
+                    ...l,
+                    items: l.items.map((it) => ({
+                      ...it,
+                      setupMinutesOverride: null,
+                      runMinutesOverride: null,
+                    })),
+                  })),
+                },
+                processFlow: (q.processFlow ?? []).map((s) => ({
+                  ...s,
+                  hourlyRateOverride: null,
+                  learningCurveOverride: null,
+                  timeMultiplier: 1,
+                })),
+              }))
+            }
+            onOpenDefinition={() => setActiveTab('define')}
+            onJumpToMechanical={() => setActiveTab('mechanical')}
+            onNotify={notify}
+          />
+        )}
+
+        {activeTab === 'mechanical' && (
+          <MechanicalBuilderView
             quote={activeQuote}
             calc={calc}
             standards={standards}
@@ -498,6 +605,23 @@ export function App() {
             calc={calc}
             standards={standards}
             onChange={updateActiveQuote}
+          />
+        )}
+
+        {activeTab === 'library' && (
+          <QuoteLibraryView
+            quotes={quotes}
+            activeQuoteId={activeQuote.id}
+            standards={standards}
+            onOpenQuote={(id) => {
+              setActiveQuoteId(id);
+              setActiveTab('flow');
+            }}
+            onNewQuote={handleNewQuote}
+            onCloneQuote={handleCloneQuote}
+            onDeleteQuote={handleDeleteQuote}
+            onUpdateStatus={handleUpdateStatus}
+            onRestoreRevision={handleRestoreRevision}
           />
         )}
 
@@ -530,6 +654,7 @@ export function App() {
         <PrintReportModal
           quote={activeQuote}
           calc={calc}
+          flowCalc={flowCalc}
           standards={standards}
           onClose={() => setShowPrint(false)}
         />

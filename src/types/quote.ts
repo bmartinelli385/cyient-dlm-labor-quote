@@ -421,6 +421,7 @@ export interface QuoteRecord {
   id: string;
   quoteNumber: string;
   customer: string;
+  productName: string;
   partNumber: string;
   assemblyRev: string;
   bomRev: string;
@@ -522,6 +523,8 @@ export interface QuoteRecord {
     enabled: boolean;
     complexity: ComplexityLevel;
     totalTestTimeMin: number;
+    ictTimeMin?: number;
+    fctTimeMin?: number;
     flyingProbe: boolean;
     fpComplexity: ComplexityLevel;
     fpNets: number;
@@ -552,6 +555,9 @@ export interface QuoteRecord {
 
   // Embedded classified BOM
   bomItems: BomLineItem[];
+
+  // Process Flow Routing & Labor Definitions
+  processFlow: ProcessStepInstance[];
 
   // Revision snapshots
   revisions: QuoteRevisionSnapshot[];
@@ -724,4 +730,153 @@ export interface BomSummary {
   suggestedComplexity: ComplexityLevel;
   suggestedMechanicalItems: SuggestedMechanicalItem[];
   lowConfidenceCount: number;
+}
+
+export type ProcessStageId =
+  | 'incoming'
+  | 'kitting'
+  | 'prep'
+  | 'smt'
+  | 'thru_hole'
+  | 'wash_finish'
+  | 'test_rework'
+  | 'mech_ship';
+
+export type ProcessStepTypeId =
+  | 'recv_cots'
+  | 'recv_drawing'
+  | 'inventory'
+  | 'smt_kit'
+  | 'th_kit'
+  | 'mech_kit'
+  | 'comp_prep'
+  | 'board_prep_uid'
+  | 'smt'
+  | 'secondary_ops'
+  | 'modification'
+  | 'th_insertion_bw'
+  | 'wave'
+  | 'selective_solder'
+  | 'depanel_router'
+  | 'depanel_vscore'
+  | 'wash_machine'
+  | 'wash_manual'
+  | 'after_wave'
+  | 'labeling'
+  | 'test_ict'
+  | 'test_fct'
+  | 'test_fpt'
+  | 'test_programming'
+  | 'rework'
+  | 'mech_assembly'
+  | 'mech_test'
+  | 'commissioning'
+  | 'final_inspection'
+  | 'packaging'
+  | 'shipping'
+  | 'custom';
+
+export type ProcessValueClass = 'VA' | 'NVA';
+export type ProcessCalcMode = 'engine' | 'manual';
+
+export interface ProcessStepInstance {
+  id: string;
+  typeId: ProcessStepTypeId;
+  opNumber: number;
+  label: string;
+  stage: ProcessStageId;
+  category: 'standard' | 'test';
+  applyLabor: boolean;
+  valueClass: ProcessValueClass;
+  calcMode: ProcessCalcMode;
+  setupMinPerLot: number;
+  runSecPerUnit: number;
+  perCodeSec: number;
+  codeCountOverride: number | null;
+  complexity: ComplexityLevel;
+  hourlyRateOverride: number | null;
+  learningCurveOverride: number | null;
+  applyLearningCurve: boolean;
+  applyIpc: boolean;
+  applyTraceability: boolean;
+  timeMultiplier: number;
+  notes: string;
+}
+
+export interface ProcessStepSubDetail {
+  label: string;
+  secPerUnit: number;
+  costPerUnit: number;
+}
+
+export interface ProcessStepTierResult {
+  stepId: string;
+  typeId: ProcessStepTypeId;
+  opNumber: number;
+  label: string;
+  stage: ProcessStageId;
+  category: 'standard' | 'test';
+  applyLabor: boolean;
+  valueClass: ProcessValueClass;
+  calcMode: ProcessCalcMode;
+  hourlyRate: number;
+  learningCurve: number;
+  applyLearningCurve: boolean;
+  ipcFactor: number;
+  traceFactor: number;
+  secPerUnit: number;
+  hrsPerUnit: number;
+  directCostPerUnit: number;
+  burdenedCostPerUnit: number;
+  subDetails?: ProcessStepSubDetail[];
+}
+
+export interface ProcessTierCalculationResult {
+  id: string;
+  label: string;
+  isControl: boolean;
+  quoteQty: number;
+  kitQty: number;
+  effectiveKitQty: number;
+  kitCount: number;
+  panelDivisibleWarning: boolean;
+  steps: ProcessStepTierResult[];
+  vaSecPerUnit: number;
+  vaHrsPerUnit: number;
+  vaDirectCostPerUnit: number;
+  vaBurdenedCostPerUnit: number;
+  nvaSecPerUnit: number;
+  nvaHrsPerUnit: number;
+  nvaDirectCostPerUnit: number;
+  nvaBurdenedCostPerUnit: number;
+  vaPct: number;
+  stdLaborSecPerUnit: number;
+  stdLaborHrsPerUnit: number;
+  stdLaborCostPerUnit: number;
+  testProgSecPerUnit: number;
+  testProgHrsPerUnit: number;
+  testProgCostPerUnit: number;
+  mfgOhRate: number;
+  mfgOhCostPerUnit: number;
+  totalBurdenedLaborPerUnit: number;
+  stdOrderTotal: number;
+  burdenedOrderTotal: number;
+}
+
+export interface ProcessFlowCalculationResult {
+  boardAreaMm2: number;
+  panelAreaMm2: number;
+  maxBoardsPerWashBasket: number;
+  controlTier: ProcessTierCalculationResult;
+  tiers: ProcessTierCalculationResult[];
+  mechanicalLevels: MechanicalLevelResult[];
+  mechanicalTotalRunMinPerTopUnit: number;
+  mechanicalTotalSetupMinPerTopLot: number;
+  mechanicalTotalHrsPerTopUnitAtPrimaryTier: number;
+  nre: NreResult;
+  overrideCount: number;
+  activeStepCount: number;
+  laborStepCount: number;
+  vaStepCount: number;
+  nvaStepCount: number;
 }

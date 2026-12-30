@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { makeId } from '../data/defaultStandards';
+import { suggestStepTypesFromBom } from '../data/processCatalog';
 import { SAMPLE_BOM_ROWS } from '../data/sampleQuotes';
 import { dataService } from '../services/dataService';
 import type {
@@ -28,6 +29,7 @@ import type {
   CustomerBomTemplate,
   PartCacheEntry,
   ProcessStandards,
+  ProcessStepTypeId,
   QuoteRecord,
   ThRouting,
 } from '../types/quote';
@@ -59,6 +61,8 @@ interface BomAnalyzerViewProps {
   onChangeQuote: (updater: (q: QuoteRecord) => QuoteRecord) => void;
   onUpdatePartCache: (next: Record<string, PartCacheEntry>) => void;
   onSaveStandards: (next: ProcessStandards) => void;
+  onApplyBomProcessSteps?: (stepTypes: ProcessStepTypeId[]) => void;
+  onContinueToFlow?: () => void;
   onNotify: (msg: string, tone?: 'success' | 'warn' | 'error') => void;
 }
 
@@ -115,6 +119,8 @@ export function BomAnalyzerView({
   onChangeQuote,
   onUpdatePartCache,
   onSaveStandards,
+  onApplyBomProcessSteps,
+  onContinueToFlow,
   onNotify,
 }: BomAnalyzerViewProps) {
   const fileRef = useRef<HTMLInputElement | null>(null);
@@ -153,6 +159,7 @@ export function BomAnalyzerView({
   const [lookupProgress, setLookupProgress] = useState({ done: 0, total: 0 });
   const [showApplyModal, setShowApplyModal] = useState(false);
   const [includeSuggestedMech, setIncludeSuggestedMech] = useState(true);
+  const [includeSuggestedSteps, setIncludeSuggestedSteps] = useState(true);
 
   const summary = useMemo(
     () => summarizeBomForQuote(quote.bomItems, standards),
@@ -597,9 +604,13 @@ export function BomAnalyzerView({
 
       return next;
     });
+    if (includeSuggestedSteps && onApplyBomProcessSteps) {
+      onApplyBomProcessSteps(suggestStepTypesFromBom(summary));
+    }
     setShowApplyModal(false);
     onNotify(
-      'BOM counts applied to Quote Builder' +
+      'BOM counts applied to quote' +
+        (includeSuggestedSteps && onApplyBomProcessSteps ? ', process flow' : '') +
         (includeSuggestedMech ? ' & Mechanical Builder.' : '.')
     );
   };
@@ -1195,10 +1206,17 @@ export function BomAnalyzerView({
               )}
             </div>
 
-            <button onClick={() => setShowApplyModal(true)} className="cyient-btn-primary text-xs">
-              <CheckCircle2 className="w-4 h-4" />
-              Apply BOM to Quote
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button onClick={() => setShowApplyModal(true)} className="cyient-btn-primary text-xs">
+                <CheckCircle2 className="w-4 h-4" />
+                Apply BOM to Quote
+              </button>
+              {onContinueToFlow && (
+                <button onClick={onContinueToFlow} className="cyient-btn-secondary text-xs">
+                  Continue to Flow &amp; Labor &rarr;
+                </button>
+              )}
+            </div>
           </div>
 
           {/* Search, Filters & Bulk Actions */}
@@ -1808,6 +1826,18 @@ export function BomAnalyzerView({
                 />
                 Also append {summary.suggestedMechanicalItems.length} suggested Mechanical / Chemical / Cable / Label operations to Mechanical Builder (skips duplicates)
               </label>
+
+              {onApplyBomProcessSteps && (
+                <label className="flex items-center gap-2 text-xs font-semibold text-[#373A3D] bg-emerald-50 p-3 rounded-lg border border-emerald-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={includeSuggestedSteps}
+                    onChange={(e) => setIncludeSuggestedSteps(e.target.checked)}
+                    className="accent-emerald-600"
+                  />
+                  Also add/enable matching Process Flow steps from BOM (SMT, Thru-Hole, Mechanical, Labels)
+                </label>
+              )}
             </div>
             <div className="px-5 py-3 bg-[#F8FAFB] border-t border-[#E2E5E9] flex justify-end gap-2">
               <button
