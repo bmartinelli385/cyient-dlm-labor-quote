@@ -6,3 +6,5 @@ cyient-quote-data/
 *.tmp
 .DS_Store
 *.log
+.firebaserc
+
